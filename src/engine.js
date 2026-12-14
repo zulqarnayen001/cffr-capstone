@@ -9,7 +9,7 @@
   var FLOW = C.FLOW;
   var Q = new URLSearchParams(location.search);
   var QA = Q.get('qa') === '1', FAST = Q.get('fast') === '1';
-  var KEY = 'cffr-capstone-v1';
+  var KEY = 'cffr-capstone-v2';
   var ABORT = { abort: true };
   var RM = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -55,15 +55,55 @@
   var AMB = { street: 'street', door: 'street', nextdoor: 'street', driveway: 'kitchen', kitchen: 'kitchen', kitchen_phone: 'kitchen',
     kitchen_card: 'kitchen', card_quiet: 'kitchen', table: 'kitchen', gary: 'kitchen', walter_low: 'kitchen', joanne: 'kitchen', kitchen_next: 'kitchen',
     giftcards: 'kitchen', fridge: 'kitchen', tyler: 'kitchen', car: 'car', marisol: 'office', desk: 'office' };
-  var FILM_STILL = { street: 'street', driveway: 'film_driveway_start', car: 'car', desk: 'desk', nextweek: 'film_nextweek_start' };
+  /* The first frame of each film shot, as a still, so the shot starts without a jump. */
+  var FILM_STILL = { street: 'film_street_first', driveway: 'film_driveway_first', car: 'film_car_first', desk: 'film_desk_first', nextweek: 'film_nextweek_first' };
+  ['first', 'end'].forEach(function (x) {
+    SCENE_ALT['film_street_' + x] = SCENE_ALT.street; SCENE_ALT['film_driveway_' + x] = SCENE_ALT.driveway; SCENE_ALT['film_car_' + x] = SCENE_ALT.car;
+    SCENE_ALT['film_desk_' + x] = SCENE_ALT.desk; SCENE_ALT['film_nextweek_' + x] = SCENE_ALT.nextdoor;
+  });
+  /* The last frame of each film shot, as a still. A shot dissolves onto it instead of freezing. */
+  var FILM_END = { street: 'film_street_end', driveway: 'film_driveway_end', car: 'film_car_end', desk: 'film_desk_end', nextweek: 'film_nextweek_end' };
 
-  /* ---------- Precompute chapter context ---------- */
-  var CTX = [], cur = { ch: null, act: '', help: 'coached' };
+  /* ---------- Episodes and chapter context ---------- */
+  var EPS = C.EPISODES || [];
+  var CTX = [], cur = { ch: null, act: '', help: 'coached', ep: 0 };
   FLOW.forEach(function (n, i) {
-    if (n.t === 'chapter') cur = { ch: n, act: n.act || '', help: n.help || 'coached' };
+    if (n.t === 'chapter') cur = { ch: n, act: n.act || '', help: n.help || 'coached', ep: n.ep || 0 };
     CTX[i] = cur;
   });
   function idxOf(id) { for (var i = 0; i < FLOW.length; i++) if (FLOW[i].id === id) return i; return -1; }
+  function epInfo(k) { return EPS.filter(function (e) { return e.n === k; })[0] || null; }
+  /* An episode runs from its first chapter to its recap. The last one runs to the debrief chapter. */
+  function epRange(k) {
+    var a = -1, b = -1;
+    FLOW.forEach(function (n, i) {
+      if (n.t === 'chapter' && n.ep === k && a < 0) a = i;
+      if (n.t === 'recap' && n.ep === k) b = i;
+    });
+    if (b < 0) b = idxOf('ch10');
+    return { a: a, b: b };
+  }
+  function epResults(st, k) {
+    var r = epRange(k), out = [];
+    for (var i = r.a; i <= r.b; i++) {
+      var n = FLOW[i]; if (!n) continue;
+      [n.id, n.id + '_honest'].forEach(function (id) { if (st.first[id]) out.push(st.first[id].g); });
+    }
+    return out;
+  }
+  function resultWords(res) {
+    var c = { best: 0, ok: 0, poor: 0 };
+    res.forEach(function (g) { c[g]++; });
+    var parts = [];
+    if (c.best) parts.push(c.best + ' best');
+    if (c.ok) parts.push(c.ok + ' partly right');
+    if (c.poor) parts.push(c.poor + ' to practise');
+    return parts.join(', ');
+  }
+  function resultDots(res) {
+    return h('span', { class: 'rdots', role: 'img', 'aria-label': 'First choices: ' + (resultWords(res) || 'none yet') },
+      res.map(function (g) { return h('i', { class: 'gdot ' + g }); }));
+  }
 
   /* ---------- State ---------- */
   var S, run = 0, paused = false, skipReq = false, restartReq = false, inLine = false, lastLine = null;
@@ -165,22 +205,68 @@
   function swallow(e) { if (e !== ABORT && window.console) console.error(e); }
 
   /* ---------- Media ---------- */
-  var VOA = new Audio(), AMBA = new Audio(), sounds = [], vid, stillA, stillB, showA = true, vidMode = null, ambNow = '';
+  var VOA = new Audio(), AMBA = new Audio(), sounds = [], vids = [], vid, stillA, stillB, showA = true, vidMode = null, ambNow = '';
   VOA.preload = 'auto';
   AMBA.loop = true; AMBA.volume = 0.22;
 
+  /* Warm the browser cache one step ahead, so a hosted copy doesn't stall when a clip starts. */
+  var warm = {}, warmEls = [];
+  function preload(kind, src) {
+    if (FAST || warm[src] || location.protocol === 'file:') return;
+    warm[src] = 1;
+    if (kind === 'img') { new Image().src = src; return; }
+    var el = document.createElement(kind);
+    el.preload = 'auto'; el.muted = true; el.src = src;
+    warmEls.push(el);
+    if (warmEls.length > 8) { var old = warmEls.shift(); old.removeAttribute('src'); try { old.load(); } catch (e) { } }
+  }
+  function preloadLine(line) {
+    if (!line) return;
+    if (VO[line.id] != null) preload('audio', 'assets/vo/' + line.id + '.mp3');
+    if (SET.video && LIPS[line.id]) preload('video', 'assets/lip/' + line.id + '.mp4');
+    if (line.scene) preload('img', imgFile(line.scene));
+  }
+  function preloadNode(n) {
+    if (!n) return;
+    if (n.scene) preload('img', imgFile(n.scene));
+    if (n.video) { preload('img', imgFile(FILM_STILL[n.video] || n.still)); preload('img', imgFile(FILM_END[n.video] || n.still)); if (SET.video) preload('video', 'assets/video/' + n.video + '.mp4'); }
+    if (n.lines && n.lines[0] && n.lines[0].id) preloadLine(n.lines[0]);
+  }
+
+  function imgFile(sc) { return 'assets/img/' + (SCENE_IMG[sc] || sc) + '.jpg'; }
+  var sceneSeq = 0;
+  /* Cross-dissolve to a scene. The new picture only fades in once it has loaded, so there is no dip to black. */
   function showScene(sc) {
     if (!sc) return;
-    var file = 'assets/img/' + (SCENE_IMG[sc] || sc) + '.jpg';
+    var file = imgFile(sc);
     var on = showA ? stillA : stillB, off = showA ? stillB : stillA;
+    var tail = vidMode === 'tail' ? vid : null;
     if (on.getAttribute('src') !== file) {
+      var seq = ++sceneSeq;
+      var swap = function () {
+        if (seq !== sceneSeq) return;
+        off.onload = off.onerror = null;
+        if (tail && tail.classList.contains('show')) {
+          /* A film shot is still covering the stills. Change them underneath it, then dissolve the shot away. */
+          snapStill(off, true); snapStill(on, false);
+          releaseTail(tail);
+        } else { off.classList.add('show'); on.classList.remove('show'); }
+      };
       off.setAttribute('src', file);
-      off.classList.toggle('kb', !SET.rm);
-      off.classList.add('show'); on.classList.remove('show');
       showA = !showA;
-    }
-    $('media').setAttribute('aria-label', SCENE_ALT[sc] || '');
-    setAmb(AMB[sc] || '');
+      if (off.complete && off.naturalWidth) swap(); else { off.onload = swap; off.onerror = swap; }
+    } else if (tail) releaseTail(tail);
+    if (SCENE_ALT[sc]) $('media').setAttribute('aria-label', SCENE_ALT[sc]);
+    if (!/^film_/.test(sc)) setAmb(AMB[sc] || '');
+  }
+  function snapStill(el, show) { el.style.transition = 'none'; el.classList.toggle('show', show); void el.offsetWidth; el.style.transition = ''; }
+  /* A film shot that nothing needs any more keeps playing until the next picture is ready, so there is no cut back to its first frame. */
+  function dropFilm() { if (vidMode === 'film' || vidMode === 'broll') vidMode = 'tail'; }
+  function releaseTail(v) {
+    var g = v._g;
+    if (vid === v && vidMode === 'tail') vidMode = null;
+    v.classList.remove('show'); v.onended = null;
+    setTimeout(function () { if (v._g === g && !v.classList.contains('show')) { try { v.pause(); } catch (e) { } } }, 650);
   }
   function setAmb(name) {
     if (FAST) return;
@@ -194,7 +280,8 @@
     var cue = { knock: '[A knock at the door]', truck: '[A truck pulls up]', ring: '[The phone rings]' }[name];
     if (cue) {
       logNote(cue);
-      if (logList) logList.appendChild(h('li', { class: 'soundCue', text: cue }));
+      $('srLog').appendChild(h('li', { text: cue }));
+      flashCue(cue);
     }
     if (!SET.sound || FAST || paused) return;
     var a = new Audio('assets/sfx/' + name + '.mp3');
@@ -204,36 +291,86 @@
     a.volume = vol || 0.55;
     a.play().catch(function () { if (!paused) remove(); });
   }
-  function hideVid() { vid.classList.remove('show'); vidMode = null; try { vid.pause(); } catch (e) { } }
-  function startLip(id) {
-    vidMode = 'lip';
-    vid.loop = false; vid.muted = true;
-    vid.src = 'assets/lip/' + id + '.mp4';
-    vid.currentTime = 0;
-    vid.classList.add('show');
-    if (!paused) vid.play().catch(function () {});
+  /* A sound that matters to the story is also shown, for anyone watching without sound. */
+  var cueTimer = 0;
+  function flashCue(text) {
+    if (!SET.cc || FAST) return;
+    var cap = $('cap');
+    $('capWho').textContent = ''; $('capTxt').textContent = text;
+    cap.className = 'cap cue show';
+    clearTimeout(cueTimer);
+    cueTimer = setTimeout(function () { if (cap.classList.contains('cue')) cap.classList.remove('show'); }, 1500);
   }
+
+  /* Two video layers: a new clip fades in over the old one only when its first frame is ready. */
+  function hideVid() {
+    vids.forEach(function (v) {
+      var g = v._g;
+      v.classList.remove('show'); v.onended = null;
+      setTimeout(function () { if (v._g === g && !v.classList.contains('show')) { try { v.pause(); } catch (e) { } } }, 650);
+    });
+    vidMode = null;
+  }
+  function useVid(src, mode) {
+    var old = vid;
+    vid = vids[old === vids[0] ? 1 : 0];
+    var v = vid, shown = false;
+    vidMode = mode;
+    v._g = (v._g || 0) + 1;
+    v.onended = null; v.loop = false; v.muted = true; v.playbackRate = 1;
+    v.src = src;
+    function show() {
+      if (shown || vid !== v || vidMode !== mode) return;
+      shown = true;
+      if (mode === 'lip' && VOA.currentTime > 0.15 && VOA.currentTime < (v.duration || 99)) { try { v.currentTime = VOA.currentTime; } catch (e) { } }
+      v.classList.add('show');
+      old.classList.remove('show'); old.onended = null;
+      var g = old._g;
+      setTimeout(function () { if (old._g === g && vid !== old) { try { old.pause(); } catch (e) { } } }, 700);
+    }
+    v.addEventListener('loadeddata', show, { once: true });
+    if (!paused) v.play().catch(function () {});
+    return v;
+  }
+  function startLip(id) { useVid('assets/lip/' + id + '.mp4', 'lip'); }
+  /* When a spoken line ends, dissolve back to the still so nobody is left frozen mid-word. */
+  function endLip() {
+    if (vidMode !== 'lip') return;
+    var v = vid;
+    vidMode = null;
+    v.classList.remove('show');
+    setTimeout(function () { if (!v.classList.contains('show')) { try { v.pause(); } catch (e) { } } }, 650);
+  }
+  /* Keep the mouth with the voice by easing the speed. Only jump if it is badly out. */
   VOA.addEventListener('timeupdate', function () {
-    if (vidMode === 'lip' && !vid.paused && Math.abs(vid.currentTime - VOA.currentTime) > 0.15 && VOA.currentTime < vid.duration) vid.currentTime = VOA.currentTime;
+    if (vidMode !== 'lip' || !vid || vid.paused || !vid.duration) return;
+    var d = vid.currentTime - VOA.currentTime;
+    if (Math.abs(d) > 0.45 && VOA.currentTime < vid.duration - 0.3) { vid.currentTime = VOA.currentTime; vid.playbackRate = 1; }
+    else vid.playbackRate = d > 0.07 ? 0.93 : d < -0.07 ? 1.07 : 1;
   });
+  /* A film shot never freezes: it dissolves onto its own last frame, and the slow drift carries on. */
+  function settleFilm(v, endScene) {
+    if (vid !== v || (vidMode !== 'film' && vidMode !== 'broll' && vidMode !== 'tail')) return;
+    vidMode = null;
+    if (endScene) showScene(endScene);
+    setTimeout(function () { if (vid === v && !vidMode) v.classList.remove('show'); }, endScene ? 650 : 0);
+  }
   function playFilm(n, token) {
-    var still = FILM_STILL[n.video] || n.still;
-    if (!SET.video || FAST) { showScene(still); return sleep(FAST ? 100 : 1500, token, true); }
+    var start = FILM_STILL[n.video] || n.still, end = FILM_END[n.video] || start;
+    if (!SET.video || FAST) { showScene(end); return sleep(FAST ? 100 : 1500, token, true); }
     return new Promise(function (res, rej) {
-      showScene(still);
-      vidMode = 'film';
-      vid.src = 'assets/video/' + n.video + '.mp4';
-      vid.currentTime = 0;
-      vid.classList.add('show');
-      if (!paused) vid.play().catch(function () {});
+      showScene(start);
+      var v = useVid('assets/video/' + n.video + '.mp4', 'film');
+      v.onended = function () { settleFilm(v, end); };
       var elapsed = 0, last = performance.now();
       var iv = setInterval(function () {
         if (token !== run) { clearInterval(iv); rej(ABORT); return; }
         var now = performance.now();
         if (!paused) elapsed += now - last;
         last = now;
-        if (!paused && (skipReq || vidMode !== 'film' || vid.ended || elapsed > 16000 || vid.error)) {
-          if (skipReq && vidMode === 'film') hideVid();
+        if (paused) return;
+        if (skipReq || vid !== v || vidMode !== 'film' || v.ended || elapsed > 16000 || v.error) {
+          settleFilm(v, end);
           clearInterval(iv); res();
         }
       }, 100);
@@ -260,11 +397,10 @@
 
   function whoName(line) { var c = C.CAST[line.who]; return c ? c.name : line.who; }
   function showCap(line) {
-    $('capWho').textContent = whoName(line);
+    clearTimeout(cueTimer);
+    $('capWho').textContent = line.who === 'narr' ? '' : whoName(line);
     $('capTxt').textContent = line.text;
-    var cap = $('cap');
-    cap.classList.toggle('you', line.who === 'you');
-    cap.classList.toggle('show', SET.cc);
+    $('cap').className = 'cap' + (line.who === 'you' ? ' you' : line.who === 'narr' ? ' narr' : '') + (SET.cc ? ' show' : '');
   }
   function hideCap() { $('cap').classList.remove('show'); }
 
@@ -276,7 +412,7 @@
     if (sc && !(vidMode === 'film' && !line.scene)) showScene(sc);
     var lip = SET.video && !FAST && LIPS[line.id];
     if (lip) startLip(line.id);
-    else if (vidMode === 'lip') hideVid();
+    else if (vidMode === 'lip') endLip();
     if (node && node.phone && line.who === 'marisol') callBadge('On the line: Marisol');
     showCap(line);
     if (!opts.noLog) logLine(line);
@@ -289,8 +425,8 @@
     var stopB = line.broll ? runBroll(line.broll, voiced, totalMs, token) : null;
     return p.then(function () {
       if (stopB) stopB();
-      if (lip && vidMode === 'lip') vid.pause();
-      inLine = false; hideCap(); return sleep(FAST ? 30 : 260, token);
+      if (lip) endLip();
+      inLine = false; hideCap(); return sleep(FAST ? 30 : 320, token);
     },
       function (e) { if (token === run) { if (stopB) stopB(); inLine = false; } throw e; });
   }
@@ -306,14 +442,14 @@
     }
     function fire(b) {
       if (b.film && SET.video && !FAST && !SET.rm) {
-        vidMode = 'broll';
-        vid.loop = true; vid.muted = true;
-        vid.src = 'assets/video/' + b.film + '.mp4';
-        vid.currentTime = 0;
-        vid.classList.add('show');
-        if (!paused) vid.play().catch(function () {});
-      } else if (vidMode) hideVid();
-      showScene(b.scene);
+        showScene(FILM_STILL[b.film] || b.scene);
+        var v = useVid('assets/video/' + b.film + '.mp4', 'broll');
+        v.onended = function () { settleFilm(v, FILM_END[b.film]); };
+      } else {
+        dropFilm();
+        if (vidMode === 'lip') endLip();
+        showScene(b.scene);
+      }
       setAmb('');
     }
     var iv = setInterval(function () {
@@ -321,26 +457,20 @@
       var f = frac(); if (f < 0) return;
       list.forEach(function (b, i) { if (!done[i] && f >= b.at) { done[i] = true; fire(b); } });
     }, 60);
-    return function () { clearInterval(iv); if (vidMode === 'broll') { vid.loop = false; hideVid(); } };
+    return function () { clearInterval(iv); dropFilm(); };
   }
   function playLines(lines, node, token) {
     var p = Promise.resolve();
-    (lines || []).forEach(function (l) { p = p.then(function () { return playLine(l, node, token); }); });
+    (lines || []).forEach(function (l, i) {
+      p = p.then(function () { preloadLine(lines[i + 1]); return playLine(l, node, token); });
+    });
     return p;
   }
 
-  /* ---------- Panel log ---------- */
-  var logList = null;
+  /* ---------- What is said: kept for the transcript, and read out politely for screen readers ---------- */
   function logLine(line) {
     S.log.push({ w: whoName(line), t: line.text, k: line.who === 'you' ? 'you' : line.who === 'narr' ? 'narr' : 'line' });
-    if (logList) {
-      var prev = logList.querySelector('.now'); if (prev) prev.classList.remove('now');
-      var li = h('li', { class: (line.who === 'you' ? 'you' : line.who === 'narr' ? 'narr' : '') + ' now' }, [h('span', { class: 'w', text: whoName(line) }), line.text]);
-      logList.appendChild(li);
-      if (!$('cap').classList.contains('show') || window.innerWidth > 960 || FLOW[S.idx].t === 'choice') {
-        li.scrollIntoView({ block: 'nearest' });
-      }
-    }
+    $('srLog').appendChild(h('li', {}, [line.who === 'narr' ? '' : whoName(line) + ': ', line.text]));
   }
   function logNote(t, k) { S.log.push({ w: '', t: t, k: k || 'note' }); }
 
@@ -403,7 +533,8 @@
     inLine = skipReq = restartReq = false;
     VOA.onended = VOA.onerror = null;
     try { VOA.pause(); } catch (e) { }
-    vid.loop = false; hideVid(); hideCap(); logList = null;
+    if (vidMode === 'film' || vidMode === 'broll') dropFilm(); else if (vidMode !== 'tail') hideVid();
+    hideCap();
     $('conseq').hidden = true; $('chapCard').hidden = true;
     closeSheet();
     callBadge(null);
@@ -419,6 +550,20 @@
     enter(run);
   }
   function next() { goTo(S.idx + 1); }
+  function setProgress() {
+    var cx = CTX[S.idx], ep = cx.ep ? epInfo(cx.ep) : null, pct;
+    if (ep) {
+      var r = epRange(ep.n);
+      pct = Math.max(0, Math.min(100, Math.round((S.idx - r.a) / Math.max(1, r.b - r.a) * 100)));
+      $('chapName').textContent = 'Episode ' + ep.n + ' of ' + EPS.length + ' · ' + ep.title;
+      $('progTxt').textContent = 'Episode ' + ep.n + ' · ' + pct + '%';
+    } else {
+      pct = FLOW[S.idx].t === 'debrief' || cx.ch && cx.ch.n === 10 ? 100 : 0;
+      $('chapName').textContent = cx.ch ? cx.ch.title : '';
+      $('progTxt').textContent = '';
+    }
+    $('progBar').style.width = pct + '%';
+  }
   function enter(token) {
     var n = FLOW[S.idx];
     while (n && n.when && !test(n.when)) { S.idx++; n = FLOW[S.idx]; }
@@ -428,19 +573,15 @@
       lastLine = null;
       if (!S.snaps[n.id]) S.snaps[n.id] = snap();
       S.lastTime = n.time || (n.sub.match(/\d+:\d+ [AP]M/) || [''])[0];
+      clear($('srLog'));
     }
     if (n.t === 'talk' || n.t === 'film') S.logStart = S.log.length;
     document.body.setAttribute('data-node', n.t);
-    if (window.innerWidth <= 960) {
-      window.scrollTo(0, 0);
-      $('main').scrollTop = 0;
-    }
+    if (stacked()) window.scrollTo(0, 0);
     S.visited[n.id] = 1;
     var cx = CTX[S.idx];
-    $('chapName').textContent = cx.ch ? cx.ch.title : '';
     document.body.classList.toggle('help-coached', cx.help === 'coached');
-    $('progBar').style.width = Math.round(S.idx / (FLOW.length - 1) * 100) + '%';
-    $('progTxt').textContent = Math.round(S.idx / (FLOW.length - 1) * 100) + '%';
+    setProgress();
     setClock(cx.act, n.time);
     if (n.step) setStep(n.step);
     else if (n.t === 'chapter') setStep(null);
@@ -449,36 +590,39 @@
       if (!S.snaps[n.id]) S.snaps[n.id] = snap();
       if (n.t === 'choice' && !S.snaps[n.id].prompt) S.snaps[n.id].prompt = choicePrompt();
     }
+    /* The content note stays up, quietly, for the whole conversation about suicide. */
+    var sens = n.id === 'low' || !!n.sensitive, nb = $('notice');
+    if (sens && nb.hidden) { clear(nb).appendChild(contentNote()); nb.hidden = false; announce(nb.textContent); }
+    else if (!sens) nb.hidden = true;
     if (QA) qaPanel();
     if (n.t === 'debrief') { doDebrief(n, token); return; }
     save();
-    var f = { chapter: doChapter, talk: doTalk, film: doFilm, choice: doChoice, work: doWork, warmup: doWarmup, debrief: doDebrief }[n.t];
+    for (var j = S.idx + 1; j < FLOW.length && j < S.idx + 3; j++) preloadNode(FLOW[j]);
+    var f = { chapter: doChapter, talk: doTalk, film: doFilm, choice: doChoice, work: doWork, warmup: doWarmup, recap: doRecap }[n.t];
     f(n, token);
   }
 
-  /* ---------- Panel helpers ---------- */
-  function panel() {
+  /* ---------- The tray: everything the learner does sits here, over the picture ---------- */
+  function panel(kind) {
     var p = clear($('panel'));
-    p.classList.remove('answered');
+    p.className = 'panel' + (kind ? ' ' + kind : '');
     p.scrollTop = 0;
     return p;
   }
   function stepNote(n) {
     var s = null; C.STEPS.forEach(function (x) { if (x.id === n.step) s = x; });
     if (!s) return null;
-    return h('div', { class: 'stepnote' + (n.step === 'esc' ? ' esc' : '') }, [n.step === 'esc' ? 'Escalation' : 'Step ' + s.id + ' · ' + s.name]);
+    return h('span', { class: 'stepnote' + (n.step === 'esc' ? ' esc' : '') }, [n.step === 'esc' ? 'Escalation' : 'Step ' + s.id + ' · ' + s.name]);
   }
-  function capsNote(caps) {
-    if (!caps || !caps.length) return null;
-    return h('p', { class: 'note', text: 'Skills in this moment: ' + caps.map(function (c) { return C.CAPS[c].name; }).join(', ') });
-  }
+  function stacked() { return window.matchMedia('(max-width: 900px), (max-height: 559px)').matches; }
   function focusEl(el) { if (!el) return; if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1'); el.focus({ preventScroll: false }); }
 
-  /* ---------- Node: chapter ---------- */
+  /* ---------- Node: chapter (an episode card or a short scene card; both move on by themselves) ---------- */
   function lookAheadScene(i) {
     for (var j = i + 1; j < FLOW.length && j < i + 4; j++) {
       var m = FLOW[j];
       if (m.scene) return m.scene;
+      if (m.video) return FILM_STILL[m.video] || m.still;
       if (m.still) return m.still;
     }
     return null;
@@ -486,47 +630,33 @@
   function doChapter(n, token) {
     showScene(lookAheadScene(S.idx) || 'host');
     callBadge(null); setStep(null);
+    panel();
+    var ep = n.epStart ? epInfo(n.ep) : null;
+    var helpText = { coached: 'Hints are on, if you want them.', less: 'Fewer hints from here.', own: 'No hints in this episode. Your cards are still in the toolkit.' }[n.help];
+    var eyebrow = ep ? 'Episode ' + ep.n + ' of ' + EPS.length : n.n === 0 ? 'Before you start' : n.n === 10 ? 'Debrief' : (n.act || '');
     var cc = clear($('chapCard'));
+    cc.className = 'chapcard' + (ep ? ' ep' : '');
     cc.appendChild(h('div', {}, [
-      h('div', { class: 'n', text: n.n === 0 ? 'Start' : n.n === 10 ? 'Debrief' : 'Part ' + n.n + (n.act ? ' · ' + n.act : '') }),
-      h('h2', { text: n.title }), h('p', { text: n.sub })]));
+      h('div', { class: 'n', text: eyebrow }),
+      h('h2', { text: n.title }), h('p', { class: 'when', text: n.sub }),
+      ep ? h('p', { class: 'blurb', text: ep.blurb }) : null,
+      ep ? h('p', { class: 'meta', text: 'About ' + ep.mins + ' minutes. ' + helpText }) : null]));
     cc.hidden = false;
-    logNote(n.title + ' · ' + n.sub, 'ch');
-    var helpText = { coached: 'Hints are on for this part, if you want them.', less: 'Fewer hints from here.', own: 'On your own: no hints. Your cards are still in the toolkit.' }[n.help];
-    var p = panel();
-    var hd = h('h2', { text: n.title });
-    var btn = h('button', { class: 'btn', type: 'button', text: n.n === 0 ? 'Begin' : n.n === 10 ? 'See how the week went' : 'Continue',
-      on: { click: function () { if (n.n === 10) goTo(idxOf('debrief')); else next(); } } });
-    p.appendChild(h('p', { class: 'stepnote', text: n.n === 0 ? 'Start' : n.n === 10 ? 'Debrief' : 'Part ' + n.n }));
-    p.appendChild(hd);
-    p.appendChild(h('p', { class: 'ctx', text: n.sub }));
-    if (n.n > 0 && n.n < 10) p.appendChild(h('p', { class: 'coach', text: helpText }));
-    var row = actions(p);
-    row.appendChild(btn);
-    if (n.n === 0) row.appendChild(h('button', { class: 'linkbtn', type: 'button', text: 'Skip the introduction', on: { click: function () { goTo(idxOf('warm')); } } }));
-    if (n.n === 10) row.appendChild(h('button', { class: 'linkbtn', type: 'button', text: 'Listen to the host first', on: { click: next } }));
-    focusEl(btn);
-    announce(n.title + '. ' + n.sub);
+    logNote((ep ? 'Episode ' + ep.n + ': ' : '') + n.title + ' · ' + n.sub, 'ch');
+    var said = eyebrow + '. ' + n.title + '. ' + n.sub + (ep ? ' ' + ep.blurb : '');
+    announce(said);
+    skipReq = false;
+    sleep(FAST ? 40 : ep ? Math.min(9000, readMs(said)) : 2600, token, true).then(function () { next(); }, swallow);
   }
 
-  /* ---------- Node: talk / film ---------- */
-  function talkPanel(n) {
-    var p = panel();
-    var cx = CTX[S.idx];
-    p.appendChild(h('p', { class: 'stepnote', text: (cx.act || '') + (n.time ? ' · ' + n.time : '') }));
-    p.appendChild(h('h2', { text: n.phone ? 'On the call' : n.t === 'film' ? 'Watch' : 'Listen' }));
-    logList = h('ol', { class: 'log', 'aria-live': 'polite', 'aria-label': 'What is said' });
-    p.appendChild(logList);
-    if (n.id === 'low') {
-      var warning = contentNote();
-      p.insertBefore(warning, p.firstChild);
-      announce(warning.textContent);
-    }
-    if (n.id === 'intro') p.appendChild(h('button', { class: 'linkbtn', type: 'button', text: 'Skip the introduction', on: { click: next } }));
-    p.appendChild(h('p', { class: 'waiting', text: SET.keys ? 'Press N to skip a line. You can also use the player controls.' : 'Use the player controls to pause or skip a line.' }));
+  /* ---------- Node: talk / film. What is said shows as captions on the picture, nowhere else. ---------- */
+  function talkTray(n) {
+    var p = panel('quiet');
+    if (n.id === 'intro') p.appendChild(h('button', { class: 'btn ghostly', type: 'button', text: 'Skip the introduction', on: { click: next } }));
+    if (n.id === 'outro') p.appendChild(h('button', { class: 'btn ghostly', type: 'button', text: 'Skip to your results', on: { click: function () { goTo(idxOf('debrief')); } } }));
   }
   function doTalk(n, token) {
-    talkPanel(n);
+    talkTray(n);
     if (n.scene) showScene(n.scene);
     if (n.phone) callBadge('On the line: Marisol'); else callBadge(null);
     $('tagAI').hidden = n.scene !== 'host';
@@ -537,7 +667,7 @@
       .then(function () { next(); }, swallow);
   }
   function doFilm(n, token) {
-    talkPanel(n);
+    talkTray(n);
     callBadge(null);
     if (n.sfx) sfx(n.sfx, 0.5);
     var fp = playFilm(n, token);
@@ -548,16 +678,59 @@
       .then(function () { next(); }, swallow);
   }
 
+  /* ---------- Node: recap. The breather at the end of an episode. ---------- */
+  function goHome() {
+    run++;
+    stopAll();
+    setAmb('');
+    closeDrawer();
+    userPaused = false; syncPlayback();
+    save();
+    buildStart();
+    $('startScreen').hidden = false;
+    document.body.classList.remove('playing');
+    $('startScreen').scrollTop = 0;
+    focusEl($('startH'));
+  }
+  function doRecap(n, token) {
+    callBadge(null); setStep(null);
+    var ep = epInfo(n.ep), nx = epInfo(n.ep + 1);
+    dropFilm(); showScene(ep.img);
+    var res = epResults(S, n.ep);
+    var p = panel('recap');
+    var hd = h('h2', { id: 'recapH', text: n.title });
+    p.appendChild(h('p', { class: 'eyebrow', text: 'End of episode ' + ep.n + ' of ' + EPS.length + ' · ' + ep.title }));
+    p.appendChild(hd);
+    p.appendChild(h('ul', { class: 'recap-points' }, n.points.filter(function (x) { return !x.when || test(x.when); }).map(function (x) { return h('li', { text: x.text }); })));
+    if (res.length) p.appendChild(h('p', { class: 'recap-score' }, [h('b', { text: 'Your first choices: ' }), resultDots(res), h('span', { text: ' ' + resultWords(res) })]));
+    p.appendChild(h('p', { class: 'keep' }, [h('b', { text: 'Keep this: ' }), n.keep]));
+    if (n.nextNote) p.appendChild(h('p', { class: 'ctx', text: n.nextNote }));
+    var go = h('button', { class: 'btn', type: 'button', text: nx ? 'Next: Episode ' + nx.n + ', ' + nx.title : 'Continue', on: { click: next } });
+    var row = h('div', { class: 'row' }, [go]);
+    if (!S.replay && !reviewReturn) {
+      row.appendChild(h('button', { class: 'btn quiet', type: 'button', text: 'Take a break', on: { click: function () {
+        S.feedback = S.pending = S.work = null;
+        S.idx = S.idx + 1;
+        goHome();
+      } } }));
+      p.appendChild(row);
+      p.appendChild(h('p', { class: 'note', text: 'Your place is saved on this device. You can stop here and come back.' }));
+    } else p.appendChild(row);
+    logNote('End of episode ' + ep.n + '. ' + n.keep, 'note');
+    if (!FAST) sfx('good', 0.3);
+    focusEl(hd);
+  }
+
   /* ---------- Node: choice ---------- */
   function contentNote() {
-    return h('p', { class: 'warn' }, ["This part is about suicide. If it's hard for you right now, you can pause. If you need support yourself, ",
+    return h('p', { class: 'warn', id: 'sensitiveNote' }, ["This part is about suicide. If it's hard for you right now, you can pause. If you need support yourself, ",
       h('span', { class: 'number', text: '9-8-8' }), ': call or text, any time.']);
   }
   function cardButton(n) {
     var links = {
       d04: 'cards:1', d06: 'cards:4', d07: 'cards:4', d08: 'home:0', d09: 'home:1',
       d10: 'esc:1', d11: 'esc:1', d12: 'esc:0', d13: 'esc:5', d14: 'esc:0', d15: 'esc:4',
-      d19: 'cards:3', d20: 'cards:3', d21: 'partner:2', d22: 'cards:3', d23: 'cards:3',
+      d20: 'cards:3', d21: 'partner:2', d22: 'cards:3', d23: 'cards:3',
       d25: 'cards:2', d26: 'cards:4', d27: 'partner:4', w_red: 'red:0', w_table: 'cards:0',
       w_notes: 'partner:3', w_refer2: 'cards:3'
     };
@@ -580,8 +753,7 @@
       w_red: 'You asked Walter to stop the $6,000 payment.',
       d06: 'Walter gave Bennett his card number for a $1,140 fee.',
       d07: 'Walter agreed to call the card company now.',
-      d18: 'Victor wants another $1,500 by 5 PM today.',
-      d19: "Marisol says she won't pay Victor any more."
+      d18: 'Victor wants another $1,500 by 5 PM today.'
     };
     var text = '';
     if (o && o.meter && o.meter.trust && before != null && S.trust !== before) {
@@ -596,7 +768,7 @@
     // A direct jump can start without a transcript. Use the preceding scripted line.
     for (var i = S.idx - 1; i >= 0; i--) {
       var prev = FLOW[i];
-      if (prev.t === 'chapter') break;
+      if (prev.t === 'chapter' || prev.t === 'recap') break;
       if (prev.when && !test(prev.when)) continue;
       var lines = prev.after || (prev.t === 'talk' || prev.t === 'film' ? prev.lines : null);
       if (lines && lines.length) return lines[lines.length - 1];
@@ -608,44 +780,52 @@
     return null;
   }
   function doChoice(n, token) {
-    logList = null;
+    dropFilm();
     showScene(n.scene);
-    if (vidMode === 'film') hideVid();
     callBadge(n.phone ? 'On the line: Marisol' : n.scene === 'joanne' ? 'On the phone with Joanne' : null);
-    renderChoice(n, token);
+    n.opts.forEach(function (o) { preloadLine(youLine(n, o)); preloadLine(o.line); });
+    var o = null;
     if (S.pending) {
-      var pending = n.opts.filter(function (o) { return o.k === S.pending; })[0];
-      if (pending) { pick(n, pending, token); return; }
+      o = n.opts.filter(function (x) { return x.k === S.pending; })[0];
+      if (o) { renderChoice(n, token); pick(n, o, token); return; }
     }
     if (S.feedback && S.feedback.id === n.id) {
-      n.opts.forEach(function (o) {
-        if (o.k !== S.feedback.k) return;
-        setOptsDisabled(o.k, o.g);
-        if (o.line) {
-          lastLine = { line: o.line, node: n };
-          logList.appendChild(h('li', { class: 'now' }, [h('span', { class: 'w', text: whoName(o.line) }), o.line.text]));
-        }
+      o = n.opts.filter(function (x) { return x.k === S.feedback.k; })[0];
+      if (o) {
+        if (o.line) lastLine = { line: o.line, node: n };
         if (o.then === 'rewind') showRewind(n, o, token, true);
         else afterGo(n, o, token, true);
-      });
+        return;
+      }
     }
+    renderChoice(n, token);
+  }
+  /* What they just said stays on the picture as a speech line. The learner's turn is the card under it. */
+  function saidLine(line) {
+    if (!line) return null;
+    var narr = line.who === 'narr';
+    return h('p', { class: 'said' + (narr ? ' narr' : line.who === 'you' ? ' you' : ''), id: 'promptLine' },
+      [narr ? null : h('b', { text: whoName(line) }), h('span', { text: line.text })]);
   }
   function renderChoice(n, token) {
-    var cx = CTX[S.idx], p = panel();
+    var cx = CTX[S.idx], p = panel('turn');
     var crossed = S.crossed[n.id] || [];
-    p.appendChild(stepNote(n));
-    if (n.sensitive) p.appendChild(contentNote());
-    if (n.ctx) p.appendChild(h('p', { class: 'ctx', text: n.ctx }));
     var line = S.snaps[n.id].prompt;
     lastLine = line ? { line: line, node: n } : null;
-    if (line) p.appendChild(h('p', { class: 'prompt', id: 'promptLine' }, [h('b', { text: whoName(line) }), line.text]));
-    if (n.meters) p.appendChild(meterNote(n));
+    var said = saidLine(line);
+    if (said) p.appendChild(said);
+    var card = h('div', { class: 'turn-card' });
+    p.appendChild(card);
+    card.appendChild(h('p', { class: 'turn-head' }, [h('span', { class: 'yt', text: 'Your turn' }), stepNote(n)]));
+    if (n.ctx) card.appendChild(h('p', { class: 'ctx', text: n.ctx }));
+    var mn = n.meters ? meterNote(n) : null;
+    if (mn) card.appendChild(mn);
     var ask = h('h2', { id: 'askH', text: n.ask });
-    if (line) ask.setAttribute('aria-describedby', (n.sensitive ? 'sensitiveNote ' : '') + 'promptLine');
-    if (n.sensitive) p.querySelector('.warn').id = 'sensitiveNote';
-    p.appendChild(ask);
-    if (cx.help === 'coached' && !S.first[n.id] && n.id === 'd01') p.appendChild(h('p', { class: 'coach' }, [h('b', { text: 'Your first choice is the one that counts.' })]));
-    if (crossed.length) p.appendChild(h('p', { class: 'coach', text: 'Have another go. Your first choice has already been counted, so this one is just for practice.' }));
+    var desc = (n.sensitive ? 'sensitiveNote ' : '') + (line ? 'promptLine' : '');
+    if (desc.trim()) ask.setAttribute('aria-describedby', desc.trim());
+    card.appendChild(ask);
+    if (cx.help === 'coached' && !S.first[n.id] && n.id === 'd01') card.appendChild(h('p', { class: 'coach' }, [h('b', { text: 'Your first choice is the one that counts.' })]));
+    if (crossed.length) card.appendChild(h('p', { class: 'coach', text: 'Have another go. Your first choice has already been counted, so this one is just for practice.' }));
     var ol = h('ol', { class: 'opts', 'aria-labelledby': 'askH' });
     n.opts.forEach(function (o, i) {
       var isX = crossed.indexOf(o.k) >= 0;
@@ -654,7 +834,7 @@
         on: { click: function () { pick(n, o, token); } } }, [h('span', { class: 'k', 'aria-hidden': 'true', text: String(i + 1) }), h('span', { class: 't', text: o.text })]);
       ol.appendChild(h('li', {}, [b]));
     });
-    p.appendChild(ol);
+    card.appendChild(ol);
     if (n.hint && cx.help !== 'own' && !S.first[n.id]) {
       var hintBox = h('div', { class: 'hint', id: 'hintBox', hidden: !S.hints[n.id] }, [h('b', { text: 'Hint: ' }), n.hint]);
       var hb = h('button', { class: 'hintbtn', type: 'button', 'aria-expanded': S.hints[n.id] ? 'true' : 'false', 'aria-controls': 'hintBox',
@@ -667,25 +847,10 @@
           if (!hintBox.hidden) { hintBox.scrollIntoView({ block: 'nearest' }); announce(n.hint); }
           save();
         } } });
-      p.appendChild(hb); p.appendChild(hintBox);
+      card.appendChild(hb); card.appendChild(hintBox);
     }
-    var cn = capsNote(n.caps); if (cn) p.appendChild(cn);
     focusEl(ask);
     p.scrollTop = 0;
-    if (window.innerWidth <= 960) p.scrollIntoView({ block: 'start' });
-  }
-  function setOptsDisabled(pickedK, g) {
-    $('panel').classList.add('answered');
-    var hint = $('panel').querySelector('.hintbtn');
-    if (hint) hint.remove();
-    Array.prototype.forEach.call(document.querySelectorAll('#panel .opt'), function (b) {
-      b.disabled = true;
-      if (b.getAttribute('data-k') === pickedK) b.classList.add('picked', 'g-' + g);
-      else b.parentNode.hidden = true;
-    });
-    talkPanelAppend();
-    $('panel').scrollTop = 0;
-    if (window.innerWidth <= 960) $('panel').scrollIntoView({ block: 'start' });
   }
   function fbBox(g, text, rewind) {
     var lab = g === 'best' ? 'Good choice' : g === 'ok' ? 'Partly right' : rewind ? 'Why it went wrong' : 'Not the best choice';
@@ -700,13 +865,15 @@
     return { id: 'you_' + n.id + o.k, who: 'you', text: quoted ? o.text.replace(/^"|"$/g, '') : o.text };
   }
   function pick(n, o, token) {
-    if (document.querySelector('#panel .opt.picked')) return;
+    var tray = $('panel');
+    if (tray.classList.contains('answered')) return;
     stopReplay();
     S.pending = o.k;
     record(n.id, o.g, null, o.k, n.caps, n.ask);
     save();
-    setOptsDisabled(o.k, o.g);
+    tray.classList.add('answered');      /* the tray steps aside while the moment plays out on the picture */
     S.log.push({ w: 'You chose', t: o.text, k: 'pick' });
+    $('srLog').appendChild(h('li', { text: 'You chose: ' + o.text }));
     var t = run;
     var you = youLine(n, o);
     var p = you ? playLine(you, n, t, { noLog: true }) : Promise.resolve();
@@ -716,6 +883,11 @@
         else afterGo(n, o, t);
       }).catch(swallow);
   }
+  function resultTray(n, o) {
+    var p = panel('result');
+    p.appendChild(h('p', { class: 'yousaid' }, [h('b', { text: 'You chose' }), h('span', { text: o.text })]));
+    return p;
+  }
   function showRewind(n, o, token, restored) {
     if (!restored) sfx('soft_no', 0.5);
     var cq = $('conseq');
@@ -723,17 +895,16 @@
     cq.hidden = false;
     if (!restored) logNote('What happened next: ' + o.what, 'cons');
     S.pending = null; S.feedback = { id: n.id, k: o.k }; save();
-    var p = $('panel');
-    var wid = 'what_' + n.id + o.k;
-    var whatP = h('div', { class: 'conseq-text' }, [h('p', { class: 'ctx' }, [h('b', { text: 'What happened next: ' }), o.what])]);
-    p.appendChild(whatP);
-    if (restored) { rewindFeedback(n, o, token, p, cq); return; }
+    panel();
+    if (restored) { rewindFeedback(n, o, token, cq); return; }
     announce('What happened next: ' + o.what);
     skipReq = false;
-    var wait = (SET.sound && !FAST && VO[wid] != null) ? playAudio('assets/vo/' + wid + '.mp3', token, VO[wid]) : sleep(FAST ? 100 : 900, token, true);
-    wait.then(function () { rewindFeedback(n, o, token, p, cq); }, swallow);
+    var wid = 'what_' + n.id + o.k;
+    var wait = (SET.sound && !FAST && VO[wid] != null) ? playAudio('assets/vo/' + wid + '.mp3', token, VO[wid]) : sleep(FAST ? 100 : readMs(o.what), token, true);
+    wait.then(function () { rewindFeedback(n, o, token, cq); }, swallow);
   }
-  function rewindFeedback(n, o, token, p, cq) {
+  function rewindFeedback(n, o, token, cq) {
+    var p = resultTray(n, o);
     var box = fbBox(o.g, o.fb, true);
     var again = h('button', { class: 'btn', type: 'button', text: 'Try that moment again', on: { click: function () {
       sfx('rewind', 0.45);
@@ -755,9 +926,7 @@
     focusEl(box);
     var row = box.nextElementSibling;
     if (row && row.getBoundingClientRect().bottom > window.innerHeight) row.scrollIntoView({ block: 'nearest' });
-    var edge = sheetOpen ? $('sheet').getBoundingClientRect().top : $('player').getBoundingClientRect().bottom;
-    if (window.innerWidth > 960 && !sheetOpen) edge = $('panel').getBoundingClientRect().top;
-    if (box.getBoundingClientRect().top < edge) box.scrollIntoView({ block: 'start' });
+    if (box.getBoundingClientRect().top < 0) box.scrollIntoView({ block: 'start' });
   }
   function afterGo(n, o, token, restored) {
     if (!restored) {
@@ -770,7 +939,7 @@
       S.feedback = { id: n.id, k: o.k };
       if (o.g === 'best') sfx('good', 0.4);
     }
-    var p = $('panel');
+    var p = resultTray(n, o);
     var box = fbBox(o.g, o.fb);
     var change = meterNote(n, o, S.snaps[n.id].trust);
     if (change) box.appendChild(change);
@@ -778,9 +947,10 @@
       go.disabled = true;
       stopReplay();
       var t = run;
-      if (Array.isArray(n.after) && n.after.length) {
-        talkPanelAppend();
-        playLines(n.after, n, t).then(function () { return sleep(FAST ? 30 : 400, t); }).then(function () { next(); }, swallow);
+      var after = Array.isArray(n.after) ? n.after.filter(function (l) { return !l.when || test(l.when); }) : [];
+      if (after.length) {
+        panel();
+        playLines(after, n, t).then(function () { return sleep(FAST ? 30 : 400, t); }).then(function () { next(); }, swallow);
       } else next();
     } } });
     p.appendChild(box);
@@ -788,19 +958,14 @@
     save();
     focusFeedback(box);
   }
-  function talkPanelAppend() {
-    var p = $('panel');
-    logList = h('ol', { class: 'log', 'aria-live': 'polite', 'aria-label': 'What is said' });
-    p.appendChild(logList);
-  }
 
-  /* ---------- Work screens ---------- */
+  /* ---------- Work screens: a card over the dimmed scene ---------- */
   var sheetOpen = false;
   function openSheet(n) {
     var sh = clear($('sheet'));
     var inner = h('div', { class: 'sheet-in' });
     sh.appendChild(inner);
-    inner.appendChild(stepNote(n));
+    var sn = stepNote(n); if (sn) inner.appendChild(h('p', { class: 'turn-head' }, [h('span', { class: 'yt', text: 'Your turn' }), sn]));
     var hd = h('h2', { id: 'sheetH', text: n.title });
     inner.appendChild(hd);
     if (n.intro) inner.appendChild(h('p', { class: 'intro', text: n.intro }));
@@ -819,79 +984,80 @@
     document.querySelector('.skip').href = '#panel';
   }
   function doWork(n, token) {
-    logList = null;
     showScene(n.scene);
     callBadge(null);
-    var p = panel();
-    p.appendChild(stepNote(n));
-    p.appendChild(h('h2', { text: n.title }));
-    var inner = openSheet(n);
+    panel();
     var draft = S.work && S.work.id === n.id ? S.work : null;
-    S.work = { id: n.id, fields: {}, order: [] };
-    restoring = !!draft;
+    var inner = openSheet(n);
+    S.work = { id: n.id, fields: {}, order: [], checked: !!(draft && draft.checked), memo: (draft && draft.memo) || '' };
+    if (S.work.checked) {
+      /* Coming back after the answer was checked: show the result, not the whole activity again. */
+      var f = S.first[n.id];
+      var box = fbBox(f ? f.g : 'ok', n.fb);
+      inner.appendChild(box);
+      workContinue(inner, function () { workAfter(n); });
+      focusEl(box);
+      return;
+    }
     ({ redlines: workRedlines, table: workTable, refer: workRefer, close: workChecks, notes: workChecks })[n.kind](n, inner, token);
-    inner.addEventListener('change', saveFields);
-    if (!draft) return;
-    try {
-      Array.prototype.forEach.call(inner.querySelectorAll('select,input'), function (el) {
-        var key = el.id || el.value;
-        if (typeof draft.fields[key] === 'string' && el.id) el.value = draft.fields[key];
-        else if (!el.id) el.checked = draft.fields[key] === true;
-      });
-      draft.order.forEach(function (id) {
-        var el = $(id);
-        if (el && inner.contains(el) && el.matches('button.redline,button.mini')) el.click();
-      });
-      inner.dispatchEvent(new Event('restored'));
-      if (draft.checked) inner.querySelector('.btn').click();
-      if (draft.honest) Array.prototype.forEach.call(inner.querySelectorAll('.opt'), function (b) {
-        if (b.getAttribute('data-k') === draft.honest) b.click();
-      });
-      if (!draft.checked) { $('sheet').scrollTop = 0; focusEl($('sheetH')); }
-    } finally { restoring = false; }
-    saveFields();
   }
-  function saveFields() {
-    Array.prototype.forEach.call($('sheet').querySelectorAll('select,input'), function (el) {
-      S.work.fields[el.id || el.value] = el.id ? el.value : el.checked;
-    });
+  function checkWork(n, g, v, key, answers, notDone) {
+    if (!notDone) S.work.checked = true;
+    record(n.id, g, v, key, n.caps, n.title, answers);
     save();
   }
-  function checkWork(n, g, v, key, answers) {
-    S.work.checked = true;
-    record(n.id, g, v, key, n.caps, n.title, answers);
-    saveFields();
+  /* What plays once a work screen closes. It only needs the saved state, so it also works after a reload. */
+  function workAfter(n) {
+    var t = run;
+    if (n.kind === 'redlines') {
+      playLines(n.say, n, t).then(function () {
+        applyMeters(n.afterMeters);
+        var mn = meterNote(n); if (mn) panel('quiet').appendChild(mn);
+        return sleep(FAST ? 30 : 2600, t, true);
+      }).then(function () { next(); }, swallow);
+    } else if (n.kind === 'table') {
+      if (!S.flags.card) {
+        if (S.work && S.work.memo === 'card') {
+          S.flags.card = 'table'; derive(); save();
+          playLine(n.cardCatch, n, t).then(function () {
+            return playLine({ id: 'n_table_card', who: 'narr', text: 'Walter calls the number on the back of his card and cancels it, with you sitting beside him.' }, n, t);
+          }).then(function () { next(); }, swallow);
+          return;
+        }
+        S.flags.card = 'missed'; derive();
+      }
+      save(); next();
+    } else if (n.readback) {
+      playLine(S.flags[n.flag] === 'yes' ? n.readback.warned : n.readback.not, n, t)
+        .then(function () { return sleep(FAST ? 30 : 400, t); }).then(function () { next(); }, swallow);
+    } else next();
   }
   function actions(inner) { var r = h('div', { class: 'row' }); inner.appendChild(r); return r; }
   function workContinue(inner, onContinue) {
     var r = actions(inner);
-    var go = h('button', { class: 'btn', type: 'button', text: 'Continue', on: { click: function () { go.disabled = true; closeSheet(); clear($('panel')); onContinue(); } } });
+    var go = h('button', { class: 'btn', type: 'button', text: 'Continue', on: { click: function () { go.disabled = true; closeSheet(); panel(); onContinue(); } } });
     r.appendChild(go);
     r.appendChild(cardButton(FLOW[S.idx]));
     return r;
   }
-  function workDone(inner, n, g, extra, onContinue) {
+  function workDone(inner, n, g, extra) {
     var fbx = fbBox(g, (extra ? extra + ' ' : '') + n.fb);
+    fbx.querySelector('.lab').textContent = g === 'best' ? 'Good work' : g === 'ok' ? 'Nearly there' : 'Worth another look';
     inner.appendChild(fbx);
-    var r = workContinue(inner, onContinue);
-    if (g === 'best' && !restoring) sfx('good', 0.4);
-    var errors = inner.querySelectorAll('.wrong');
-    if (errors.length) {
-      var show = function (i) {
-        var el = errors[i];
-        focusEl(el); el.scrollIntoView({ block: 'center' });
-      };
-      Array.prototype.forEach.call(errors, function (el, i) {
-        var link = h('button', { class: 'linkbtn review-error', type: 'button',
-          text: i + 1 < errors.length ? 'Next correction' : 'Back to feedback',
-          on: { click: function () { if (i + 1 < errors.length) show(i + 1); else focusFeedback(fbx); } } });
-        if (el.tagName === 'LI') el.appendChild(link);
-        else el.parentNode.insertBefore(link, el.nextSibling);
-      });
-      r.appendChild(h('button', { class: 'linkbtn', type: 'button', text: 'Review corrections', on: { click: function () { show(0); } } }));
-    }
+    var r = workContinue(inner, function () { workAfter(n); });
+    if (g === 'best') sfx('good', 0.4);
     focusFeedback(fbx);
     return r;
+  }
+  function subSteps(inner, names) {
+    var bar = h('ol', { class: 'substeps' }, names.map(function (t, i) { return h('li', {}, [h('b', { 'aria-hidden': 'true', text: String(i + 1) }), h('span', { text: t })]); }));
+    inner.appendChild(bar);
+    return function (at) {
+      Array.prototype.forEach.call(bar.children, function (li, i) {
+        li.className = i < at ? 'done' : i === at ? 'now' : '';
+        if (i === at) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
+      });
+    };
   }
 
   /* Redlines: choose and order */
@@ -917,8 +1083,6 @@
         var on = seq.indexOf(+k) >= 0; btns[k].classList.toggle('sel', on); btns[k].setAttribute('aria-pressed', on ? 'true' : 'false');
       });
       check.disabled = !seq.length;
-      S.work.order = seq.map(function (k) { return 'red_' + k; });
-      save();
     }
     grid.appendChild(left); grid.appendChild(right); inner.appendChild(grid);
     var r = actions(inner);
@@ -935,205 +1099,202 @@
     function doCheck() {
       var v = grade(seq), g = gOf(v);
       checkWork(n, g, v, seq.join('-'), seq.map(function (k) { return 'Line ' + k; }));
-      Array.prototype.forEach.call(left.querySelectorAll('.why'), function (e) { e.remove(); });
       n.lines.forEach(function (l) {
         if (l.done) return;
         var want = n.key.indexOf(l.k) >= 0, got = seq.indexOf(l.k) >= 0;
         var msg = want === got ? (want ? 'Yes, this one fits.' : 'Right to leave it out.') : (want ? 'This one fits Walter: say it.' : (n.why[l.k] || 'Leave this one out.'));
+        btns[l.k].classList.add(want === got ? 'right' : 'wrong');
         btns[l.k].appendChild(h('span', { class: 'why' }, [h('span', { class: 'mark ' + (want === got ? 'y' : 'n'), text: want === got ? 'Right. ' : 'Not this time. ' }), msg]));
       });
-      clear(r);
+      clear(r); r.remove();
       Object.keys(btns).forEach(function (k) { btns[k].disabled = true; });
+      var extra = '';
       if (v < 1) {
-        var extra = (seq.indexOf(5) >= 0 && seq.indexOf(2) > seq.indexOf(5)) ? n.why.order : '';
-        var model = h('div', { class: 'seq' }, n.key.map(function (k, i) { return h('span', { class: 'chip', text: (i + 1) + '. Line ' + k }); }));
+        extra = ((seq.indexOf(5) >= 0 && seq.indexOf(2) > seq.indexOf(5)) ? n.why.order + ' ' : '') + 'The lines that fit: line 2, then line 5.';
         right.appendChild(h('h3', { text: "The card's order" }));
-        right.appendChild(model);
-        var fbx = fbBox(g, (extra ? extra + ' ' : '') + 'The lines that fit: line 2, then line 5.');
-        inner.appendChild(fbx);
-        r.appendChild(h('button', { class: 'btn', type: 'button', text: 'Say them in order', on: { click: function () {
-          r.remove();
-          workContinue(inner, say);
-          focusEl(model.previousElementSibling);
-        } } }));
-        r.appendChild(cardButton(n));
-        inner.appendChild(r);
-        focusEl(fbx);
-      } else workDone(inner, n, g, '', say);
-    }
-    function say() {
-      var t = run; talkPanelAppend();
-      playLines(n.say, n, t).then(function () {
-        applyMeters(n.afterMeters);
-        $('panel').appendChild(meterNote(n));
-        return sleep(FAST ? 30 : 2400, t);
-      }).then(function () { next(); }, swallow);
-    }
-  }
-
-  /* Walter's notepad: mechanisms, the card, what was exposed */
-  function workTable(n, inner, token) {
-    var grid = h('div', { class: 'grid2' });
-    var top = h('div', { class: 'tabletop', style: "background-image:url('assets/img/table.jpg')" });
-    var pad = h('div', { class: 'pad', role: 'group', 'aria-label': "Walter's notepad" });
-    var sels = {};
-    n.pad.forEach(function (p) {
-      var id = 'sel_' + p.k;
-      var sel = h('select', { id: id, required: true }, [h('option', { value: '', text: 'Choose a pressure' })]
-        .concat(n.mechs.map(function (m) { return h('option', { value: m.k, text: m.short }); }))
-        .concat([h('option', { value: 'none', text: 'None of these' })]));
-      sels[p.k] = sel;
-      pad.appendChild(h('div', { class: 'padline', id: 'pl_' + p.k }, [h('label', { for: id, text: p.text }), sel]));
-    });
-    top.appendChild(pad);
-    var left = h('div', {}, [h('div', { class: 'box' }, [h('h3', { text: '1. Read the pad with him' }),
-      h('p', { class: 'sub', text: 'Which pressure did Bennett use? Choose one for each line. If the line only records what happened, choose "None of these".' })]), top]);
-    var cardBox = h('div', { class: 'box' }, [h('h3', { text: '2. Which Playbook card?' })]);
-    var radios = h('div', { class: 'radios', role: 'radiogroup', 'aria-label': 'Playbook card' });
-    n.cards.forEach(function (c) {
-      radios.appendChild(h('label', { id: 'cl_' + c.k }, [h('input', { type: 'radio', name: 'card', value: c.k }), h('span', { text: c.name })]));
-    });
-    cardBox.appendChild(radios);
-    var expBox = h('div', { class: 'box' }, [h('h3', { text: '3. What was exposed?' }), h('p', { class: 'sub', text: 'Tick everything that applies, from the pad and his story.' })]);
-    var checks = h('div', { class: 'checks' });
-    n.exposures.forEach(function (x) {
-      checks.appendChild(h('label', { id: 'xl_' + x.k }, [h('input', { type: 'checkbox', value: x.k }), h('span', { text: x.name })]));
-    });
-    expBox.appendChild(checks);
-    var right = h('div', { style: 'display:grid;gap:14px' }, [cardBox, expBox]);
-    grid.appendChild(left); grid.appendChild(right); inner.appendChild(grid);
-    var r = actions(inner);
-    var msg = h('p', { class: 'note', 'aria-live': 'polite' });
-    var check = h('button', { class: 'btn', type: 'button', text: 'Check', on: { click: function () {
-      var cardSel = radios.querySelector('input:checked');
-      var missing = n.pad.filter(function (p) { return !sels[p.k].value; }).length;
-      if (!cardSel || missing) {
-        msg.textContent = (missing ? 'Choose a pressure or "None of these" for each line. ' : '') + (!cardSel ? 'Pick a card.' : '');
-        var field = inner.querySelector('select:invalid') || radios.querySelector('input');
-        field.focus(); field.scrollIntoView({ block: 'center' });
-        field.parentNode.appendChild(msg);
-        return;
+        right.appendChild(h('div', { class: 'seq' }, n.key.map(function (k, i) { return h('span', { class: 'chip', text: (i + 1) + '. Line ' + k }); })));
       }
-      msg.textContent = '';
-      var mOk = 0;
-      n.pad.forEach(function (p) {
-        var want = p.mech || 'none', got = sels[p.k].value, ok = want === got;
-        if (ok) mOk++;
-        var line = $('pl_' + p.k);
-        line.classList.add(ok ? 'right' : 'wrong');
-        sels[p.k].disabled = true;
-        if (!ok) { var nm = 'None of these'; n.mechs.forEach(function (m) { if (m.k === want) nm = m.short; }); line.appendChild(h('span', { class: 'why', style: 'grid-column:1/-1;font-family:inherit', text: 'Answer: ' + nm })); }
-      });
-      var card = null; n.cards.forEach(function (c) { if (c.k === cardSel.value) card = c; });
-      n.cards.forEach(function (c) {
-        var l = $('cl_' + c.k); l.querySelector('input').disabled = true;
-        if (c.g === 'best') {
-          l.classList.add('right');
-          if (card !== c) l.appendChild(h('b', { class: 'fbx', text: 'Main card' }));
-        }
-      });
-      var cl = $('cl_' + card.k); if (card.g !== 'best') cl.classList.add('wrong');
-      cl.appendChild(h('span', { class: 'fbx', text: card.fb }));
-      var xOk = 0, cardTicked = false;
-      n.exposures.forEach(function (x) {
-        var l = $('xl_' + x.k), inp = l.querySelector('input'), got = inp.checked;
-        inp.disabled = true;
-        if (x.k === 'card') cardTicked = got;
-        if (got === x.yes) xOk++;
-        l.classList.add(got === x.yes ? 'right' : 'wrong');
-        if (got || x.yes) l.appendChild(h('span', { class: 'fbx', text: (got === x.yes ? '' : got ? 'Leave out. ' : 'Include. ') + x.fb }));
-      });
-      var v = (mOk / n.pad.length + vOf(card.g) + xOk / n.exposures.length) / 3;
-      v = Math.round(v * 100) / 100;
-      var g = gOf(v);
-      var answers = n.pad.map(function (p) { return p.text + ' · ' + sels[p.k].selectedOptions[0].text; });
-      answers.push(card.name);
-      answers.push('Exposure: ' + (n.exposures.filter(function (x) { return $('xl_' + x.k).querySelector('input').checked; }).map(function (x) { return x.name; }).join(', ') || 'None selected'));
-      checkWork(n, g, v, card.k, answers);
-      clear(r);
-      var summary = 'Mechanisms ' + mOk + ' of ' + n.pad.length + ', card ' + (card.g === 'best' ? 'right' : 'not quite') + ', exposures ' + xOk + ' of ' + n.exposures.length + '. ' + n.mechFb;
-      workDone(inner, n, g, summary, function () {
-        var t = run;
-        if (!S.flags.card) {
-          if (cardTicked) {
-            S.flags.card = 'table'; derive(); talkPanelAppend();
-            playLine(n.cardCatch, n, t).then(function () {
-              var line = { id: 'n_table_card', who: 'narr', text: 'Walter calls the number on the back of his card and cancels it, with you sitting beside him.' };
-              logLine(line);
-              return sleep(FAST ? 30 : readMs(line.text), t, true);
-            }).then(function () { next(); }, swallow);
-            return;
-          }
-          S.flags.card = 'missed'; derive();
-        }
-        save(); next();
-      });
-    } } });
-    r.appendChild(check); r.appendChild(msg);
+      var fbx = fbBox(g, v < 1 ? extra : n.fb);
+      inner.appendChild(fbx);
+      var row = workContinue(inner, function () { workAfter(n); });
+      row.firstChild.textContent = 'Say them to Walter';
+      if (g === 'best') sfx('good', 0.4);
+      focusFeedback(fbx);
+    }
   }
 
-  /* Referral list: up to three, in order */
+  /* Walter's notepad, in three short steps: the pressures, the card, what was exposed */
+  function workTable(n, inner, token) {
+    var at = subSteps(inner, ['The pressure', 'The card', 'What was exposed']);
+    var area = h('div', { class: 'subarea' });
+    inner.appendChild(area);
+    var res = { mOk: 0, picks: [], card: null, xOk: 0 };
+    var order = ['authority', 'urgency', 'hijack', 'isolation'].map(function (k) { return n.mechs.filter(function (m) { return m.k === k; })[0]; }).filter(Boolean);
+    stepPressure();
+
+    function stepPressure() {
+      at(0);
+      var i = 0;
+      var pad = h('div', { class: 'pad', role: 'group', 'aria-label': "Walter's notepad" });
+      var lines = {};
+      n.pad.forEach(function (p) {
+        var b = h('button', { class: 'padline', type: 'button', id: 'pl_' + p.k, on: { click: function () { tap(p); } } }, [h('span', { class: 'hw', text: p.text })]);
+        lines[p.k] = b; pad.appendChild(b);
+      });
+      var top = h('div', { class: 'tabletop', style: "background-image:url('assets/img/table.jpg')" }, [pad]);
+      var ask = h('h3', { id: 'mechAsk', tabindex: '-1' });
+      var last = h('p', { class: 'lastfb', role: 'status' });
+      var side = h('div', { class: 'box ask-box' }, [h('p', { class: 'count', id: 'mechCount' }), ask,
+        h('p', { class: 'sub', text: "Bennett leaned on Walter in four ways. Tap the line on the pad where you can see each one. Three of the lines only record what happened." }), last]);
+      area.appendChild(h('div', { class: 'grid2 padgrid' }, [top, side]));
+      function show() {
+        var m = order[i];
+        $('mechCount').textContent = (i + 1) + ' of ' + order.length;
+        clear(ask); ask.appendChild(document.createTextNode('Where is the ')); ask.appendChild(h('em', { text: m.name.toLowerCase() })); ask.appendChild(document.createTextNode('?'));
+        if (QA) ask.setAttribute('data-want', 'pl_' + n.pad.filter(function (p) { return p.mech === m.k; })[0].k);
+      }
+      function tap(p) {
+        var m = order[i], want = n.pad.filter(function (x) { return x.mech === m.k; })[0];
+        var ok = p.k === want.k;
+        if (ok) res.mOk++;
+        res.picks.push(m.short + ': ' + p.text);
+        lines[want.k].classList.add('tagged'); lines[want.k].disabled = true;
+        lines[want.k].appendChild(h('span', { class: 'tag ' + (ok ? 'y' : 'n'), text: m.short }));
+        last.className = 'lastfb ' + (ok ? 'y' : 'n');
+        last.textContent = ok ? 'Yes. "' + want.text + '" is ' + m.name.toLowerCase() + '.'
+          : 'Not that line. ' + m.name + ' is "' + want.text + '".' + (p.mech ? '' : ' The line you tapped only records what happened.');
+        i++;
+        if (i < order.length) { show(); return; }
+        Object.keys(lines).forEach(function (k) { lines[k].disabled = true; });
+        clear(ask); ask.textContent = 'That is all four.';
+        $('mechCount').textContent = res.mOk + ' of ' + order.length + ' on the first tap';
+        side.appendChild(h('p', { class: 'keep', text: n.mechFb }));
+        var go = h('button', { class: 'btn', type: 'button', text: 'Next: the card', on: { click: function () { clear(area); stepCard(); } } });
+        side.appendChild(h('div', { class: 'row' }, [go]));
+        focusEl(go);
+      }
+      show();
+    }
+
+    function stepCard() {
+      at(1);
+      var hd = h('h3', { id: 'cardAsk', tabindex: '-1', text: 'Which Playbook card do you record as the main one?' });
+      var box = h('div', { class: 'box' }, [hd, h('p', { class: 'sub', text: "A grandson in trouble, a lawyer, bail money, and a voice that sounded exactly like Tyler's." })]);
+      var ol = h('ol', { class: 'opts', 'aria-labelledby': 'cardAsk' });
+      n.cards.forEach(function (c, i) {
+        ol.appendChild(h('li', {}, [h('button', { class: 'opt', type: 'button', id: 'cl_' + c.k, on: { click: function () {
+          res.card = c;
+          Array.prototype.forEach.call(ol.querySelectorAll('.opt'), function (b) { b.disabled = true; });
+          $('cl_' + c.k).classList.add('picked', 'g-' + c.g);
+          if (c.g !== 'best') n.cards.forEach(function (x) { if (x.g === 'best') $('cl_' + x.k).classList.add('answer'); });
+          var fb = fbBox(c.g, c.fb);
+          box.appendChild(fb);
+          var go = h('button', { class: 'btn', type: 'button', text: 'Next: what was exposed', on: { click: function () { clear(area); stepExposed(); } } });
+          box.appendChild(h('div', { class: 'row' }, [go]));
+          focusEl(fb);
+        } } }, [h('span', { class: 'k', 'aria-hidden': 'true', text: String(i + 1) }), h('span', { class: 't', text: c.name })])]));
+      });
+      box.appendChild(ol);
+      area.appendChild(box);
+      focusEl(hd);
+    }
+
+    function stepExposed() {
+      at(2);
+      var hd = h('h3', { id: 'expAsk', tabindex: '-1', text: 'What did Bennett get from Walter?' });
+      var box = h('div', { class: 'box' }, [hd, h('p', { class: 'sub', text: 'Choose every one that applies, from the pad and from what Walter told you.' })]);
+      var checks = h('div', { class: 'checks chips', role: 'group', 'aria-labelledby': 'expAsk' });
+      n.exposures.forEach(function (x) {
+        checks.appendChild(h('label', { id: 'xl_' + x.k }, [h('input', { type: 'checkbox', value: x.k }), h('span', { text: x.name })]));
+      });
+      box.appendChild(checks);
+      var r = h('div', { class: 'row' });
+      box.appendChild(r);
+      area.appendChild(box);
+      r.appendChild(h('button', { class: 'btn', type: 'button', text: 'Check', on: { click: function () {
+        var cardTicked = false, got = [];
+        n.exposures.forEach(function (x) {
+          var l = $('xl_' + x.k), inp = l.querySelector('input'), on = inp.checked;
+          inp.disabled = true;
+          if (on) got.push(x.name);
+          if (x.k === 'card') cardTicked = on;
+          if (on === x.yes) res.xOk++;
+          l.classList.add(on === x.yes ? 'right' : 'wrong');
+          if (on || x.yes) l.appendChild(h('span', { class: 'fbx', text: (on === x.yes ? '' : on ? 'Leave out. ' : 'Include. ') + x.fb }));
+        });
+        var v = Math.round((res.mOk / order.length + vOf(res.card.g) + res.xOk / n.exposures.length) / 3 * 100) / 100, g = gOf(v);
+        S.work.memo = cardTicked ? 'card' : '';
+        checkWork(n, g, v, res.card.k, res.picks.concat([res.card.name, 'Exposed: ' + (got.join(', ') || 'None selected')]));
+        r.remove();
+        workDone(box, n, g, 'Pressures ' + res.mOk + ' of ' + order.length + ', card ' + (res.card.g === 'best' ? 'right' : 'not quite') + ', what was exposed ' + res.xOk + ' of ' + n.exposures.length + '.');
+      } } }));
+      focusEl(hd);
+    }
+  }
+
+  /* Referral list: tap to add, in the order the person should call */
   function workRefer(n, inner, token) {
-    var slots = [null, null, null], later = null;
-    var grid = h('div', { class: 'grid2' });
-    var left = h('div', { class: 'box' }, [h('h3', { text: 'Places you could suggest' }), h('p', { class: 'sub', text: 'Choose a number for each place you want on the list. Use Later for a follow-up. Choose the same button again to remove a place.' })]);
+    var list = [], later = null, checked = false, max = n.slots || 3;
+    var grid = h('div', { class: 'grid2 refgrid' });
     var pool = h('div', { class: 'pool' });
-    left.appendChild(pool);
-    var right = h('div', { class: 'box' }, [h('h3', { text: n.title })]);
+    var left = h('div', { class: 'box' }, [h('h3', { text: 'Places you could suggest' }),
+      h('p', { class: 'sub', text: 'Tap a place to add it. The first one you add is the first call. You can move or remove them after.' }), pool]);
+    var right = h('div', { class: 'box listbox' }, [h('h3', { text: n.title })]);
     var doneItems = (n.done || []).slice();
     if (n.doneIfCard && (S.flags.card === 'now')) doneItems.push(n.doneIfCard);
     if (n.doneIfCard && (S.flags.card === 'table')) doneItems.push('Credit card cancelled: done together at the table.');
     if (doneItems.length) right.appendChild(h('ul', { class: 'done-list', 'aria-label': 'Already done' }, doneItems.map(function (d) { return h('li', { text: d }); })));
-    var slotList = h('ol', { class: 'slots', 'aria-live': 'polite' });
+    var slotList = h('ol', { class: 'slots', 'aria-live': 'polite', 'aria-label': 'The list, in order' });
     right.appendChild(slotList);
+    var laterBox = h('div', { class: 'laterbox' });
+    if (n.later) right.appendChild(laterBox);
     grid.appendChild(left); grid.appendChild(right); inner.appendChild(grid);
-    function nameOf(k) { var x = null; n.pool.forEach(function (p) { if (p.k === k) x = p; }); return x; }
-    function place(k, where) {
-      if ((where === 'L' ? later : slots[where]) === k) { remove(where); return; }
-      var old = where === 'L' ? later : slots[where];
-      slots = slots.map(function (s) { return s === k ? null : s; }); if (later === k) later = null;
-      if (where === 'L') later = k; else slots[where] = k;
-      paint('place_' + k + '_' + where);
-      if (old) announce(nameOf(k).name + ' replaced ' + nameOf(old).name + '.');
-    }
-    function remove(where) {
-      var k = where === 'L' ? later : slots[where];
-      if (where === 'L') later = null; else slots[where] = null;
-      paint('place_' + k + '_' + where);
-    }
-    var checked = false;
-    function paint(focusId) {
-      clear(pool);
-      n.pool.forEach(function (p) {
-        var used = slots.indexOf(p.k) >= 0 || later === p.k;
-        var btns = h('div', { class: 'addbtns', role: 'group', 'aria-label': 'Place ' + p.name });
-        [0, 1, 2].concat(n.later ? ['L'] : []).forEach(function (i) {
-          btns.appendChild(h('button', { class: 'mini', id: 'place_' + p.k + '_' + i, type: 'button', disabled: checked,
-            'aria-pressed': String((i === 'L' ? later : slots[i]) === p.k),
-            'aria-label': 'Put ' + p.name + (i === 'L' ? ' under for later' : ' in slot ' + (i + 1)),
-            text: i === 'L' ? 'Later' : String(i + 1), on: { click: function () { place(p.k, i); } } }));
-        });
-        pool.appendChild(h('div', { class: 'poolitem' + (used ? ' used' : ''), id: 'pi_' + p.k }, [h('div', {}, [h('span', { class: 'nm', text: p.name }), used ? h('span', { class: 'added', text: 'Added' }) : null, p.note ? h('span', { class: 'nt', text: p.note }) : null]), btns]));
-      });
-      clear(slotList);
-      slots.concat(n.later ? [later] : []).forEach(function (k, i) {
-        var isL = i === 3, p = k ? nameOf(k) : null;
-        slotList.appendChild(h('li', { class: 'slot' + (k ? ' full' : '') + (isL ? ' later' : ''), id: 'sl_' + i }, [
-          h('span', { class: 'n', text: isL ? 'Later' : String(i + 1) }),
-          p ? h('span', {}, [h('b', { text: p.name }), p.note ? h('span', { class: 'nt', text: ' · ' + p.note }) : null]) : h('span', { class: 'em', text: isL ? 'Something for later (optional)' : 'Empty' }),
-          p && !checked ? h('button', { class: 'mini', type: 'button', 'aria-label': 'Remove ' + p.name, text: 'Remove', on: { click: function () { remove(isL ? 'L' : i); } } }) : h('span')]));
-      });
-      if (!checked) check.disabled = !slots.some(Boolean);
-      if (focusId) {
-        $(focusId).focus();
-        S.work.order = slots.map(function (k, i) { return k && 'place_' + k + '_' + i; }).filter(Boolean);
-        if (later) S.work.order.push('place_' + later + '_L');
-        save();
-      }
-    }
     var r = actions(inner);
     var check = h('button', { class: 'btn', type: 'button', text: 'Check the list', on: { click: doCheck } });
     r.appendChild(check);
+    function nameOf(k) { return n.pool.filter(function (p) { return p.k === k; })[0]; }
+    function mini(label, aria, fn, id) { return h('button', { class: 'mini', type: 'button', id: id || null, 'aria-label': aria, text: label, on: { click: fn } }); }
+    function paint(focusId) {
+      clear(pool);
+      n.pool.forEach(function (p) {
+        var used = list.indexOf(p.k) >= 0 || later === p.k;
+        var full = list.length >= max;
+        var row = h('div', { class: 'poolitem' + (used ? ' used' : ''), id: 'pi_' + p.k }, [h('div', {}, [h('span', { class: 'nm', text: p.name }), p.note ? h('span', { class: 'nt', text: p.note }) : null])]);
+        var btns = h('div', { class: 'addbtns' });
+        if (used) btns.appendChild(h('span', { class: 'added', text: later === p.k ? 'Kept for later' : 'On the list' }));
+        else if (!checked) {
+          btns.appendChild(h('button', { class: 'mini add', type: 'button', id: 'add_' + p.k, disabled: full ? true : null,
+            'aria-label': 'Add ' + p.name + ' to the list', text: '+ Add', on: { click: function () { list.push(p.k); paint('sl_' + (list.length - 1)); announce(p.name + ' added at number ' + list.length + '.'); } } }));
+          if (n.later) btns.appendChild(h('button', { class: 'mini', type: 'button', id: 'later_' + p.k, disabled: later ? true : null,
+            'aria-label': 'Keep ' + p.name + ' for later', text: 'Later', on: { click: function () { later = p.k; paint('laterSlot'); announce(p.name + ' kept for later.'); } } }));
+        }
+        row.appendChild(btns);
+        pool.appendChild(row);
+      });
+      if (!checked && list.length >= max) pool.appendChild(h('p', { class: 'note', text: 'The list holds ' + max + '. Remove one to add another.' }));
+      clear(slotList);
+      if (!list.length) slotList.appendChild(h('li', { class: 'slot empty' }, [h('span', { class: 'n', text: '1' }), h('span', { class: 'em', text: 'Nothing on the list yet.' })]));
+      list.forEach(function (k, i) {
+        var p = nameOf(k);
+        var ctl = h('span', { class: 'ctl' });
+        if (!checked) {
+          if (i > 0) ctl.appendChild(mini('↑', 'Move ' + p.name + ' up', function () { list.splice(i - 1, 0, list.splice(i, 1)[0]); paint('sl_' + (i - 1)); announce(p.name + ' is now number ' + i + '.'); }, 'up_' + k));
+          if (i < list.length - 1) ctl.appendChild(mini('↓', 'Move ' + p.name + ' down', function () { list.splice(i + 1, 0, list.splice(i, 1)[0]); paint('sl_' + (i + 1)); announce(p.name + ' is now number ' + (i + 2) + '.'); }, 'down_' + k));
+          ctl.appendChild(mini('Remove', 'Remove ' + p.name, function () { list.splice(i, 1); paint(); focusEl(right.querySelector('h3')); announce(p.name + ' removed.'); }, 'rm_' + k));
+        }
+        slotList.appendChild(h('li', { class: 'slot full', id: 'sl_' + i, tabindex: '-1' }, [h('span', { class: 'n', text: String(i + 1) }),
+          h('span', {}, [h('b', { text: p.name })]), ctl]));
+      });
+      if (n.later) {
+        clear(laterBox);
+        var lp = later ? nameOf(later) : null;
+        laterBox.appendChild(h('div', { class: 'slot later' + (lp ? ' full' : ''), id: 'laterSlot', tabindex: '-1' }, [h('span', { class: 'n', text: 'Later' }),
+          lp ? h('span', {}, [h('b', { text: lp.name })]) : h('span', { class: 'em', text: 'One thing for later, if she has room. You can leave this empty.' }),
+          lp && !checked ? mini('Remove', 'Remove ' + lp.name + ' from later', function () { later = null; paint(); focusEl(right.querySelector('h3')); }, 'rm_later') : h('span')]));
+      }
+      check.disabled = !list.length;
+      if (focusId && $(focusId)) $(focusId).focus();
+    }
     paint();
     function grade(placed) {
       var all = placed.concat(later ? [later] : []);
@@ -1141,7 +1302,6 @@
         var bad = all.some(function (k) { return ['police', 'cafc'].indexOf(k) < 0; });
         if (bad) return 0;
         if (placed.join() === n.key.best[0].join()) return 1;
-        if (placed.indexOf('police') >= 0 && placed.indexOf('cafc') >= 0) return 0.5;
         return 0.5;
       }
       var wrong = all.some(function (k) { return k === 'ircc' || k === 'friend'; });
@@ -1156,43 +1316,39 @@
     }
     function doCheck() {
       checked = true;
-      var placed = slots.filter(Boolean);
-      slots = placed.concat([null, null, null]).slice(0, 3);
+      var placed = list.slice();
       var v = grade(placed), g = gOf(v);
       var answers = placed.map(function (k, i) { return (i + 1) + '. ' + nameOf(k).name; });
       if (later) answers.push('Later: ' + nameOf(later).name);
-      checkWork(n, g, v, slots.join('-') + (later ? '+' + later : ''), answers);
+      checkWork(n, g, v, placed.join('-') + (later ? '+' + later : ''), answers, !!n.honest);
       paint();
-      slots.concat([later]).forEach(function (k, i) {
-        if (!k) return;
-        var want = rightSpot(k), at = i === 3 ? 'L' : i, li = $('sl_' + i);
-        var ok = want === at;
+      placed.concat(later ? [later] : []).forEach(function (k, i) {
+        var isL = i >= placed.length, want = rightSpot(k), li = isL ? $('laterSlot') : $('sl_' + i);
+        var ok = want === (isL ? 'L' : i);
         li.classList.add(ok ? 'right' : 'wrong');
-        var position = ok ? 'Right place. ' : want === undefined ? 'Leave out. ' : want === 'L' ? 'Move to Later. ' : 'Move to ' + (want + 1) + '. ';
-        li.appendChild(h('span', { class: 'why', style: 'grid-column:2/-1', text: position + (n.why[k] || '') }));
+        var position = ok ? 'Right place. ' : want === undefined ? 'Leave this one out. ' : want === 'L' ? 'This one can wait for later. ' : 'This should be number ' + (want + 1) + '. ';
+        li.appendChild(h('span', { class: 'why', text: position + (n.why[k] || '') }));
       });
-      var missing = n.pool.filter(function (p) { var w = rightSpot(p.k); return w !== undefined && w !== 'L' && slots.indexOf(p.k) < 0; });
+      var missing = n.pool.filter(function (p) { var w = rightSpot(p.k); return w !== undefined && w !== 'L' && placed.indexOf(p.k) < 0; });
       var extra = missing.map(function (p) { return 'Missing: ' + p.name + '. ' + (n.why[p.k] || ''); }).join(' ');
       if (v < 1 && n.why.order) extra += (extra ? ' ' : '') + n.why.order;
-      clear(r);
+      r.remove();
       if (n.honest) honestStep(extra, g);
-      else workDone(inner, n, g, extra, function () { next(); });
+      else workDone(inner, n, g, extra);
     }
     function honestStep(extra, g) {
-      var fbx = fbBox(g, extra || 'The list is in order.');
+      var fbx = fbBox(g, extra || 'The list is in the right order.');
       inner.appendChild(fbx);
-      inner.appendChild(cardButton(n));
       var hq = n.honest, hid = n.id + '_honest';
-      var box = h('div', { class: 'box', style: 'margin-top:14px' }, [h('h3', { id: 'honH', text: hq.ask })]);
+      var box = h('div', { class: 'box honest' }, [h('p', { class: 'turn-head' }, [h('span', { class: 'yt', text: 'One more question' })]), h('h3', { id: 'honH', text: hq.ask })]);
       var ol = h('ol', { class: 'opts', 'aria-labelledby': 'honH' });
       hq.opts.forEach(function (o, i) {
         ol.appendChild(h('li', {}, [h('button', { class: 'opt', type: 'button', 'data-k': o.k, on: { click: function () {
-          S.work.honest = o.k;
           record(hid, o.g, null, o.k, ['C6'], hq.ask);
+          S.work.checked = true; save();
           Array.prototype.forEach.call(ol.querySelectorAll('.opt'), function (b) { b.disabled = true; if (b.getAttribute('data-k') === o.k) b.classList.add('picked', 'g-' + o.g); });
           var best = null; hq.opts.forEach(function (x) { if (x.g === 'best') best = x; });
-          var txt = o.fb + (o.g !== 'best' ? ' A better answer: ' + best.text : '');
-          workDone(inner, n, o.g, txt, function () { next(); });
+          workDone(inner, n, o.g, o.fb + (o.g !== 'best' ? ' A better answer: ' + best.text : ''));
         } } }, [h('span', { class: 'k', 'aria-hidden': 'true', text: String(i + 1) }), h('span', { class: 't', text: o.text })])]));
       });
       box.appendChild(ol);
@@ -1201,64 +1357,61 @@
     }
   }
 
-  /* Close checklist and visit notes: pick what belongs */
+  /* The close (choose what belongs) and the visit notes (choose what to take out) */
   function workChecks(n, inner, token) {
-    var items = n.kind === 'close' ? n.items : n.lines;
+    var notes = n.kind === 'notes';
+    var items = notes ? n.lines : n.items;
     var cardKnown = S.flags.card === 'now' || S.flags.card === 'table' || S.flags.card === 'late';
     var cardCalled = S.flags.card === 'now' || S.flags.card === 'table';
     function textOf(x) {
-      if (x.k === 'exp' && cardKnown && x.textCard) return x.textCard;
+      if ((x.k === 'exp' || x.k === 'num') && cardKnown && x.textCard) return x.textCard;
       if (x.k === 'act' && cardCalled && x.textCard) return x.textCard;
-      if (x.k === 'ref' && S.flags.recovery === 'yes' && x.textWarn) return x.textWarn;
       return x.text;
     }
-    var box = h('div', { class: 'box' });
-    if (n.kind === 'notes') box.appendChild(h('p', { class: 'notehead', text: 'Northgate visit notes · Walter K.' }));
-    var count = h('p', { class: 'count', role: 'status' });
-    box.appendChild(count);
-    var checks = h('div', { class: 'checks', role: 'group', 'aria-label': n.title });
+    var outCount = items.filter(function (x) { return !x.yes; }).length;
+    var box = h('div', { class: 'box' + (notes ? ' notepage' : '') });
+    if (notes) box.appendChild(h('p', { class: 'notehead', text: n.head }));
+    var checks = h('div', { class: 'checks' + (notes ? ' strike' : ''), role: 'group', 'aria-label': n.title });
     var order = items.slice();
-    if (!QA) order.sort(function (a, b) { return (a.k.charCodeAt(0) * 7 + a.k.length) % 11 - (b.k.charCodeAt(0) * 7 + b.k.length) % 11; });
+    if (!notes && !QA) order.sort(function (a, b) { return (a.k.charCodeAt(0) * 7 + a.k.length) % 11 - (b.k.charCodeAt(0) * 7 + b.k.length) % 11; });
     order.forEach(function (x) {
-      checks.appendChild(h('label', { id: 'ck_' + x.k }, [h('input', { type: 'checkbox', value: x.k }), h('span', { text: textOf(x) })]));
+      checks.appendChild(h('label', { id: 'ck_' + x.k }, [h('input', { type: 'checkbox', value: x.k, 'aria-label': (notes ? 'Take out: ' : '') + textOf(x) }), h('span', { class: 'tx', text: textOf(x) })]));
     });
     box.appendChild(checks);
+    var count = h('p', { class: 'count', role: 'status' });
     function updateCount() {
-      count.textContent = 'Selected: ' + checks.querySelectorAll('input:checked').length + ' of ' + items.length;
+      var c = checks.querySelectorAll('input:checked').length;
+      count.textContent = notes ? 'Taken out: ' + c + ' of ' + outCount : 'Chosen: ' + c;
     }
     checks.addEventListener('change', updateCount);
-    inner.addEventListener('restored', updateCount);
     updateCount();
     inner.appendChild(box);
     var r = actions(inner);
-    var check = h('button', { class: 'btn', type: 'button', text: 'Check', on: { click: function () {
-      var miss = 0, wrong = 0, recover = false;
+    r.appendChild(h('button', { class: 'btn', type: 'button', text: 'Check', on: { click: function () {
+      var miss = 0, wrong = 0, recover = false, chosen = [];
       items.forEach(function (x) {
         var l = $('ck_' + x.k), inp = l.querySelector('input'), got = inp.checked;
+        var kept = notes ? !got : got;
         inp.disabled = true;
+        if (got) chosen.push(textOf(x));
         if (x.k === n.flagKey) recover = got;
-        if (got !== x.yes) { if (x.yes) miss++; else wrong++; }
-        l.classList.add(got === x.yes ? 'right' : 'wrong');
-        if (!x.yes && got) l.appendChild(h('span', { class: 'fbx', text: 'Leave out. ' + x.fb }));
-        else if (x.yes && !got) l.appendChild(h('span', { class: 'fbx', text: n.kind === 'notes' ? 'This belongs in your notes.' : 'You\'d want this one too.' }));
-        else if (!x.yes && !got && x.fb) l.appendChild(h('span', { class: 'fbx', text: 'Good, that one stays out. ' + x.fb }));
+        if (kept !== x.yes) { if (x.yes) miss++; else wrong++; }
+        l.classList.add(kept === x.yes ? 'right' : 'wrong');
+        var t = '';
+        if (notes) t = !x.yes ? (got ? 'Right to take it out. ' : 'This one should come out. ') + x.fb : got ? 'This one belongs in your notes.' : '';
+        else t = !x.yes ? (got ? 'Leave this out. ' : 'Right to leave it out. ') + x.fb : got ? x.fb : "You'd want this one too. " + x.fb;
+        if (t) l.appendChild(h('span', { class: 'fbx', text: t }));
       });
-      var m = miss + wrong, v = m === 0 ? 1 : m <= 2 ? 0.5 : 0, g = gOf(v);
-      checkWork(n, g, v, 'miss' + miss + '/wrong' + wrong,
-        order.filter(function (x) { return $('ck_' + x.k).querySelector('input').checked; }).map(textOf));
+      var m = miss + wrong, v = m === 0 ? 1 : m === 1 ? 0.5 : 0, g = gOf(v);
+      checkWork(n, g, v, 'miss' + miss + '/wrong' + wrong, chosen);
       if (n.flag) { S.flags[n.flag] = recover ? 'yes' : 'no'; save(); }
-      clear(r);
-      var extra = m === 0 ? '' : (miss ? 'Missing: ' + miss + '. ' : '') + (wrong ? 'To leave out: ' + wrong + '. ' : '');
-      if (n.kind === 'close' && !recover) extra += 'The recovery-scam warning was left out. ';
-      workDone(inner, n, g, extra, function () {
-        var t = run;
-        if (n.readback) {
-          talkPanelAppend();
-          playLine(recover ? n.readback.warned : n.readback.not, n, t).then(function () { return sleep(FAST ? 30 : 400, t); }).then(function () { next(); }, swallow);
-        } else next();
-      });
-    } } });
-    r.appendChild(check);
+      r.remove(); count.remove();
+      var extra = '';
+      if (notes) extra = (wrong ? wrong + (wrong === 1 ? ' line' : ' lines') + ' still to take out. ' : '') + (miss ? miss + ' taken out that belonged. ' : '');
+      else extra = (miss ? 'Missing: ' + miss + '. ' : '') + (wrong ? 'To leave out: ' + wrong + '. ' : '');
+      workDone(inner, n, g, extra.trim());
+    } } }));
+    r.appendChild(count);
   }
 
   /* ---------- Warm-up ---------- */
@@ -1311,7 +1464,7 @@
     var shuffled = [steps[3], steps[0], steps[5], steps[2], steps[4], steps[1]];
     function complete() {
       if (token !== run) return;
-      if (!S.tourSeen && window.CapTour && C.TOUR) showTour(next);
+      if (!S.tourSeen && window.CapTour && C.TOUR) { panel(); showTour(next); }
       else next();
     }
     if (window.CapSort) {
@@ -1460,7 +1613,7 @@
         var attempt = answer.length > 1 ? h('details', {}, [h('summary', { text: 'Your selections' }), detail]) : detail;
         tb.appendChild(h('tr', { class: f.g }, [
           h('td', { class: 'hide-s', text: (CTX[i].act || '') + (m.time ? ', ' + m.time : '') }),
-          h('td', {}, [h('span', { class: 'moment', text: CTX[i].ch.title + (m.time ? ' · ' + m.time : '') }), h('b', { text: question }), attempt]),
+          h('td', {}, [h('span', { class: 'moment', text: (CTX[i].ep ? 'Episode ' + CTX[i].ep + ' · ' : '') + CTX[i].ch.title + (m.time ? ' · ' + m.time : '') }), h('b', { text: question }), attempt]),
           h('td', {}, [h('span', { class: 'gdot ' + f.g, 'aria-hidden': 'true' }), gl + (f.hint ? ' (hint)' : '')]),
           h('td', { class: 'hide-s', text: (f.caps || []).join(' ') }),
           h('td', {}, [h('button', { class: 'linkbtn', type: 'button', id: 'again_' + id, text: 'Go back',
@@ -1525,7 +1678,7 @@
   function showReplayBar() {
     var b = $('replayBar');
     if (!b) {
-      b = h('div', { class: 'replaybar', id: 'replayBar', role: 'region', 'aria-label': 'Practice replay' }, [reviewReturn ? 'Chapter review. Your answers here won\'t count.' : 'Practice replay. Your score is already set.',
+      b = h('div', { class: 'replaybar', id: 'replayBar', role: 'region', 'aria-label': 'Practice replay' }, [reviewReturn ? 'Scene review. Your answers here won\'t count.' : 'Practice replay. Your score is already set.',
         h('button', { class: 'btn', type: 'button', text: reviewReturn ? 'Return to my week' : 'Back to the debrief',
           on: { click: function () { if (reviewReturn) leaveReview(); else goTo(idxOf('debrief')); } } })]);
       $('app').insertBefore(b, $('main'));
@@ -1563,7 +1716,7 @@
   }
   function restart() {
     reviewReturn = null; filterMissed = false; returnId = '';
-    lastLine = logList = null;
+    lastLine = null;
     inLine = skipReq = restartReq = false;
     VOA.onended = VOA.onerror = null;
     sounds.forEach(function (a) { a.pause(); });
@@ -1648,7 +1801,8 @@
     d.appendChild(h('h3', { text: 'Settings' }));
     d.appendChild(settings());
     if (window.CapTour && C.TOUR) d.appendChild(h('button', { class: 'btn quiet', type: 'button', text: 'Show the screen tour', on: { click: function () { showTour(); } } }));
-    d.appendChild(h('h3', { text: 'Chapters' }));
+    if (!S.done && !S.replay && !reviewReturn) d.appendChild(h('button', { class: 'btn quiet', type: 'button', id: 'btnHome', text: 'Take a break (back to the episode list)', on: { click: function () { closeDrawer(); goHome(); } } }));
+    d.appendChild(h('h3', { text: 'Episodes and scenes' }));
     if (!S.done) d.appendChild(h('p', { class: 'note', text: 'You can review earlier scenes without changing your answers.' }));
     var ul = h('ul', { class: 'menu-list' });
     FLOW.forEach(function (n, i) {
@@ -1657,7 +1811,8 @@
       var can = QA || (origin.done && n.id === 'ch10') || (origin.snaps[n.id] && i < origin.idx);
       var curCh = CTX[S.idx] && CTX[S.idx].ch === n;
       ul.appendChild(h('li', {}, [h('button', { type: 'button', class: curCh ? 'cur' : '', disabled: can ? null : true, 'aria-current': curCh ? 'true' : null,
-        text: (n.n === 0 ? 'Start' : n.n === 10 ? 'Debrief' : n.n + '.') + ' ' + n.title + (can || curCh || origin.visited[n.id] ? '' : ' (not reached yet)'),
+        'data-ep': n.epStart ? '1' : null,
+        text: (n.n === 0 ? 'Before you start: ' : n.n === 10 ? 'Debrief: ' : n.epStart ? 'Episode ' + n.ep + ': ' : '') + n.title + (can || curCh || origin.visited[n.id] ? '' : ' (not reached yet)'),
         on: { click: function () {
           closeDrawer();
           if (n.id === 'ch10' && S.done) { goTo(idxOf('debrief')); return; }
@@ -1695,8 +1850,6 @@
     if (keys) keys.hidden = !SET.keys;
     var heading = document.querySelector('.keys-heading');
     if (heading) heading.hidden = !SET.keys;
-    var waiting = $('panel').querySelector('.waiting');
-    if (waiting) waiting.textContent = SET.keys ? 'Press N to skip a line. You can also use the player controls.' : 'Use the player controls to pause or skip a line.';
   }
   function setSetting(k, v) {
     SET[k] = v;
@@ -1722,13 +1875,13 @@
     keyLabels();
     document.body.classList.toggle('paused', paused);
     if (paused) {
-      VOA.pause(); vid.pause(); AMBA.pause();
+      VOA.pause(); vids.forEach(function (v) { v.pause(); }); AMBA.pause();
       sounds.forEach(function (a) { a.pause(); });
     }
     else {
       // A muted voice still supplies the line's end time.
       if (VOA.onended && !VOA.ended) VOA.play().catch(function () {});
-      if (vidMode && !vid.ended && (inLine || vidMode === 'film')) vid.play().catch(function () {});
+      if (vidMode && vid && !vid.ended && (inLine || vidMode === 'film' || vidMode === 'broll' || vidMode === 'tail')) vid.play().catch(function () {});
       if (SET.sound && ambNow) AMBA.play().catch(function () {});
       if (SET.sound) sounds.forEach(function (a) { a.play().catch(function () {}); });
       else sounds = [];
@@ -1755,7 +1908,7 @@
     playLine(ll.line, ll.node, t, { noLog: true }).then(function () { replayingLine = false; }, swallow);
   }
   function wire() {
-    vid = $('vid'); stillA = $('still'); stillB = $('still2');
+    vids = [$('vid'), $('vid2')]; vid = vids[1]; stillA = $('still'); stillB = $('still2');
     $('pPlay').addEventListener('click', togglePause);
     $('pReplay').addEventListener('click', replay);
     $('pSkip').addEventListener('click', function () { skipReq = true; });
@@ -1807,31 +1960,23 @@
     else if (!e.shiftKey && (outside || document.activeElement === last)) { e.preventDefault(); first.focus(); }
   }
 
-  /* ---------- Start screen ---------- */
+  /* ---------- Home screen: the week in five episodes ---------- */
+  function epStatus(st, k) {
+    var r = epRange(k);
+    if (st.done || st.idx > r.b) return 'done';
+    if (st.idx > r.a) return 'going';
+    if (st.idx === r.a || (k === 1 && st.idx < r.a)) return 'next';
+    return 'later';
+  }
   function buildStart() {
     var s = clear($('startScreen'));
     var saved = load();
-    var hero = h('div', { class: 'hero', style: "background-image:url('assets/img/street.jpg')" }, [h('div', { class: 'hero-in' }, [
-      h('span', { class: 'kicker', text: C.kicker }),
-      h('h1', { id: 'startH', text: C.title }),
-      h('p', { text: "One week as a Northgate volunteer. A Tuesday home visit with Walter, a Thursday afternoon on the fraud line, and what comes back the next Tuesday. Everything from Modules 1 to 8, in the order you'd meet it. About 35 minutes." })])]);
-    s.appendChild(hero);
-    var body = h('div', { class: 'start-body' });
-    var leftCol = h('div', {}, [h('h2', { text: 'How it works' }), h('ol', { class: 'how' }, [
-      ['1', 'Watch and listen. Every scene has captions, and you can pause any time.'],
-      ['2', 'Choose what you say or do. Your first choice is the one that counts.'],
-      ['3', "If a choice would hurt someone, you'll see what happens, then get another go. Some choices catch up with you a week later."],
-      ['4', 'You can ask for hints on Tuesday. By Thursday you\'re on your own, but your cards are always in the toolkit.']
-    ].map(function (x) { return h('li', {}, [h('span', { 'aria-hidden': 'true', text: x[0] }), h('p', { style: 'margin:0', text: x[1] })]); })),
-    h('p', { class: 'warn' }, ['Content note: this scenario includes a conversation about suicide, handled the way the course teaches. If you need support yourself, ',
-      h('span', { class: 'number', text: '9-8-8' }), ': call or text, any time.'])]);
-    var cast = h('div', { class: 'cast' });
-    [['walter', 'Walter Kowalczyk', '82, retired millwright'], ['gary', 'Gary', "Walter's son"], ['tyler', 'Tyler', "Walter's grandson"], ['marisol', 'Marisol Dizon', 'calls the fraud line'], ['joanne', 'Joanne', 'your supervisor']].forEach(function (c) {
-      cast.appendChild(h('figure', {}, [h('img', { src: 'assets/img/ref_' + c[0] + '.jpg', alt: '' }), h('figcaption', {}, [h('b', { text: c[1] }), c[2]])]));
-    });
-    var setBox = h('details', { class: 'preferences' }, [h('summary', { text: 'Playback and keyboard settings' }), settings()]);
-    var startBtn = h('button', { class: 'btn', type: 'button', id: 'btnStart', text: saved && !saved.done ? 'Start again from the beginning' : 'Start the week', on: { click: function () {
-      if (saved && saved.idx > 0) {
+    var started = !!(saved && saved.idx > 0);
+    var view = saved || fresh();
+    var curEp = null;
+    EPS.forEach(function (e) { var st = epStatus(view, e.n); if (!curEp && (st === 'going' || st === 'next')) curEp = e; });
+    var startBtn = h('button', { class: 'btn' + (started ? ' quiet' : ''), type: 'button', id: 'btnStart', text: started ? 'Start again from the beginning' : 'Start the week', on: { click: function () {
+      if (started) {
         startBtn.hidden = true;
         var yes = h('button', { class: 'btn', type: 'button', text: 'Yes, start again', on: { click: function () { begin(false); } } });
         var cancel = h('button', { class: 'btn quiet', type: 'button', text: 'Cancel', on: { click: function () {
@@ -1841,15 +1986,49 @@
       } else begin(false);
     } } });
     var row = h('div', { class: 'row' }, [startBtn]);
-    if (saved && saved.idx > 0) {
-      var res = h('button', { class: 'btn', type: 'button', text: saved.done ? 'Return to the debrief' : 'Pick up where you left off', on: { click: function () { begin(true); } } });
-      startBtn.className = 'btn quiet';
-      row.insertBefore(res, startBtn);
+    if (started) {
+      var label = saved.done ? 'Return to the debrief' : curEp ? (epStatus(saved, curEp.n) === 'going' ? 'Carry on with' : 'Start') + ' Episode ' + curEp.n + ': ' + curEp.title : 'Pick up where you left off';
+      row.insertBefore(h('button', { class: 'btn', type: 'button', id: 'btnResume', text: label, on: { click: function () { begin(true); } } }), startBtn);
     }
-    var rightCol = h('div', { class: 'start-controls' }, [h('h2', { text: 'Before you start' }), leftCol.querySelector('.warn'),
-      storageIssue ? h('p', { class: 'warn', text: storageIssue }) : null, setBox, row,
+    var hero = h('div', { class: 'hero', style: "background-image:url('assets/img/street.jpg')" }, [h('div', { class: 'hero-in' }, [
+      h('span', { class: 'kicker', text: C.kicker }),
+      h('h1', { id: 'startH', tabindex: '-1', text: C.title }),
+      h('p', { text: "One week as a Northgate volunteer: a Tuesday home visit with Walter, a Thursday afternoon on the fraud line, and what comes back the next Tuesday. It uses everything from Modules 1 to 8, in the order you'd meet it." }),
+      h('p', { class: 'hero-meta', text: 'Five short episodes, about 35 minutes in all. Your place is saved, so you can stop after any of them.' }),
+      row])]);
+    s.appendChild(hero);
+    var body = h('div', { class: 'start-body' });
+    var eps = h('ol', { class: 'eps' });
+    EPS.forEach(function (e) {
+      var st = epStatus(view, e.n), res = st === 'done' ? epResults(view, e.n) : [];
+      var chip = { done: 'Done', going: 'In progress', next: started ? 'Up next' : 'Starts here', later: '' }[st];
+      eps.appendChild(h('li', { class: 'epcard ' + st }, [
+        h('img', { src: 'assets/img/' + e.img + '.jpg', alt: '' }),
+        h('div', { class: 'epcard-in' }, [
+          h('p', { class: 'epn' }, [h('span', { text: 'Episode ' + e.n }), chip ? h('span', { class: 'chip ' + st, text: chip }) : null]),
+          h('h3', { text: e.title }),
+          h('p', { class: 'epwhen', text: e.when + ' · about ' + e.mins + ' min' }),
+          h('p', { class: 'epblurb', text: e.blurb }),
+          res.length ? h('p', { class: 'epres' }, [resultDots(res), h('span', { text: ' ' + resultWords(res) })]) : null])]));
+    });
+    body.appendChild(h('section', { class: 'weeks', 'aria-labelledby': 'epsH' }, [h('h2', { id: 'epsH', text: 'The week, in five episodes' }), eps]));
+    var how = h('div', {}, [h('h2', { text: 'How it works' }), h('ol', { class: 'how' }, [
+      ['1', 'Watch and listen. What people say shows on the picture, and you can pause any time.'],
+      ['2', "When it's your turn, a card comes up with the question and your options. Your first choice is the one that counts."],
+      ['3', "If a choice would hurt someone, you'll see what happens next and then get another go. Some choices catch up with you a week later."],
+      ['4', 'Each episode ends with a short recap. Hints are there on Tuesday. On Thursday you work from your cards.']
+    ].map(function (x) { return h('li', {}, [h('span', { 'aria-hidden': 'true', text: x[0] }), h('p', { style: 'margin:0', text: x[1] })]); }))]);
+    var setBox = h('details', { class: 'preferences' }, [h('summary', { text: 'Playback and keyboard settings' }), settings()]);
+    var before = h('div', { class: 'start-controls' }, [h('h2', { text: 'Before you start' }),
+      h('p', { class: 'warn' }, ['Content note: episode 3 includes a conversation about suicide, handled the way the course teaches. If you need support yourself, ',
+        h('span', { class: 'number', text: '9-8-8' }), ': call or text, any time.']),
+      storageIssue ? h('p', { class: 'warn', text: storageIssue }) : null, setBox,
       h('p', { class: 'note', text: 'Practice scenario. All people and Northgate Community Support are fictional. The host is an AI-generated presenter.' })]);
-    body.appendChild(rightCol); body.appendChild(leftCol);
+    var cast = h('div', { class: 'cast' });
+    [['walter', 'Walter Kowalczyk', '82, retired millwright'], ['gary', 'Gary', "Walter's son"], ['tyler', 'Tyler', "Walter's grandson"], ['marisol', 'Marisol Dizon', 'calls the fraud line'], ['joanne', 'Joanne', 'your supervisor']].forEach(function (c) {
+      cast.appendChild(h('figure', {}, [h('img', { src: 'assets/img/ref_' + c[0] + '.jpg', alt: '' }), h('figcaption', {}, [h('b', { text: c[1] }), c[2]])]));
+    });
+    body.appendChild(how); body.appendChild(before);
     body.appendChild(h('div', { class: 'people' }, [h('h2', { text: "Who you'll meet" }), cast]));
     s.appendChild(body);
     $('main').inert = document.querySelector('.top').inert = document.querySelector('.skip').inert = true;

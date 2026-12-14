@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <title>The first person they tell · CFFR capstone scenario</title>
-<link rel="stylesheet" href="src/styles.css">
-<link rel="stylesheet" href="src/ui2.css">
+<link rel="stylesheet" href="src/styles.css?v=20261214">
+<link rel="stylesheet" href="src/ui2.css?v=20261214">
+<link rel="stylesheet" href="src/scene.css?v=20261214">
 </head>
 <body>
 <a class="skip" href="#panel">Skip to the activity</a>
@@ -32,15 +33,19 @@
   </header>
 
   <main class="main" id="main">
-    <!-- Media stage -->
+    <!-- The scene: a full picture, with speech on it and the learner's turn in a tray over it -->
     <section class="stage" aria-label="Scene">
       <div class="media" id="media" role="group">
-        <img id="still" class="still" alt="">
-        <img id="still2" class="still" alt="" aria-hidden="true">
-        <video id="vid" class="vid" muted playsinline preload="auto" aria-hidden="true"></video>
+        <div class="kb" id="kb">
+          <img id="still" class="still" alt="">
+          <img id="still2" class="still" alt="" aria-hidden="true">
+          <video id="vid" class="vid" muted playsinline preload="auto" aria-hidden="true"></video>
+          <video id="vid2" class="vid" muted playsinline preload="auto" aria-hidden="true"></video>
+        </div>
+        <div class="shade" aria-hidden="true"></div>
         <div class="callbadge" id="callBadge" hidden><span class="pulse" aria-hidden="true"></span><span id="callText">On the line</span></div>
         <div class="tag-ai" id="tagAI" hidden>AI-generated presenter</div>
-        <div class="cap" id="cap" aria-hidden="true"><span class="who" id="capWho"></span><span class="txt" id="capTxt"></span></div>
+        <div class="notice" id="notice" hidden></div>
         <div class="conseq" id="conseq" hidden aria-hidden="true">
           <div class="conseq-in">
             <p class="eyebrow">What happened next</p>
@@ -48,6 +53,10 @@
           </div>
         </div>
         <div class="chapcard" id="chapCard" hidden aria-hidden="true"></div>
+      </div>
+      <div class="lower" id="lower">
+        <div class="cap" id="cap" aria-hidden="true"><span class="who" id="capWho"></span><span class="txt" id="capTxt"></span></div>
+        <section class="panel" id="panel" tabindex="-1" aria-label="Your turn"></section>
       </div>
       <div class="player" id="player" role="group" aria-label="Player controls">
         <button type="button" id="pPlay" class="pbtn" aria-label="Pause (Space)"><span aria-hidden="true" id="pPlayIco">&#10074;&#10074;</span></button>
@@ -60,9 +69,7 @@
         <span class="progtxt" id="progTxt"></span>
       </div>
     </section>
-
-    <!-- Interaction panel -->
-    <section class="panel" id="panel" tabindex="-1" aria-label="What you do"></section>
+    <ol class="sr" id="srLog" aria-live="polite" aria-label="What is said"></ol>
   </main>
 
   <!-- Work sheet (larger activities) -->
@@ -82,11 +89,11 @@
   <div class="qa" id="qa" hidden></div>
 </div>
 
-<script src="src/lines.js"></script>
-<script src="src/clips.js"></script>
-<script src="src/lips.js"></script>
-<script src="src/sort.js"></script>
-<script src="src/tour.js"></script>
-<script src="src/engine.js"></script>
+<script src="src/lines.js?v=20261214"></script>
+<script src="src/clips.js?v=20261214"></script>
+<script src="src/lips.js?v=20261214"></script>
+<script src="src/sort.js?v=20261214"></script>
+<script src="src/tour.js?v=20261214"></script>
+<script src="src/engine.js?v=20261214"></script>
 </body>
 </html>
