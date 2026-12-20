@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>The first person they tell · CFFR capstone scenario</title>
+<link rel="stylesheet" href="src/styles.css?v=20261220">
+<link rel="stylesheet" href="src/ui2.css?v=20261220">
+<link rel="stylesheet" href="src/scene.css?v=20261220">
+<link rel="stylesheet" href="src/motion.css?v=20261220">
+</head>
+<body>
+<a class="skip" href="#panel">Skip to the activity</a>
+
+<div id="app" class="app" data-screen="start">
+
+  <!-- Header: title, protocol rail, story clock, meters, tools -->
+  <header class="top" role="banner">
+    <div class="brand">
+      <span class="kicker" id="kicker"></span>
+      <span class="chap" id="chapName" aria-live="polite"></span>
+    </div>
+    <nav class="rail" id="rail" aria-label="The six steps and escalation"></nav>
+    <div class="status">
+      <div class="clock" id="clock" aria-label="Story time"><span class="day" id="clockDay"></span><span class="time" id="clockTime"></span></div>
+      <div class="meter risk" id="mRisk" hidden><span class="lab">Money at risk</span><span class="val" id="mRiskVal">$0</span></div>
+      <div class="meter trust" id="mTrust" hidden><span class="lab">Trust</span><span class="dots" id="mTrustDots" role="img"></span></div>
+    </div>
+    <div class="tools">
+      <button class="tbtn" id="btnToolkit" type="button" aria-haspopup="dialog" aria-label="Toolkit (K)"><span aria-hidden="true">&#9776;</span> <span class="tl">Toolkit</span></button>
+      <button class="tbtn" id="btnMenu" type="button" aria-haspopup="dialog" aria-label="Menu and chapters (P)"><span aria-hidden="true">&#8942;</span></button>
+    </div>
+  </header>
+
+  <main class="main" id="main">
+    <!-- The scene: a full picture, with speech on it and the learner's turn in a tray over it -->
+    <section class="stage" aria-label="Scene">
+      <div class="media" id="media" role="group">
+        <div class="kb" id="kb">
+          <img id="still" class="still" alt="">
+          <img id="still2" class="still" alt="" aria-hidden="true">
+          <video id="vid" class="vid" muted playsinline preload="auto" aria-hidden="true"></video>
+          <video id="vid2" class="vid" muted playsinline preload="auto" aria-hidden="true"></video>
+        </div>
+        <div class="shade" aria-hidden="true"></div>
+        <div class="callbadge" id="callBadge" hidden><span class="pulse" aria-hidden="true"></span><span id="callText">On the line</span></div>
+        <div class="tag-ai" id="tagAI" hidden>AI-generated presenter</div>
+        <div class="notice" id="notice" hidden></div>
+        <div class="conseq" id="conseq" hidden aria-hidden="true">
+          <div class="conseq-in">
+            <p class="eyebrow">What happened next</p>
+            <h2 id="conseqH" tabindex="-1"></h2>
+          </div>
+        </div>
+        <div class="chapcard" id="chapCard" hidden aria-hidden="true"></div>
+      </div>
+      <div class="lower" id="lower">
+        <div class="cap" id="cap" aria-hidden="true"><span class="who" id="capWho"></span><span class="txt" id="capTxt"></span></div>
+        <section class="panel" id="panel" tabindex="-1" aria-label="Your turn"></section>
+      </div>
+      <div class="player" id="player" role="group" aria-label="Player controls">
+        <button type="button" id="pPlay" class="pbtn" aria-label="Pause (Space)"><span aria-hidden="true" id="pPlayIco">&#10074;&#10074;</span></button>
+        <button type="button" id="pReplay" class="pbtn" aria-label="Replay the last line (R)"><span aria-hidden="true">&#8634;</span></button>
+        <button type="button" id="pSkip" class="pbtn" aria-label="Skip this line (N)"><span aria-hidden="true">&#8677;</span></button>
+        <button type="button" id="pCC" class="pbtn on" aria-pressed="true" aria-label="Captions (C)">CC</button>
+        <button type="button" id="pSound" class="pbtn on" aria-pressed="true" aria-label="Sound (M)"><span aria-hidden="true" id="pSoundIco">&#128264;</span></button>
+        <button type="button" id="pTranscript" class="pbtn wide" aria-haspopup="dialog">Transcript</button>
+        <div class="prog" aria-hidden="true"><div class="progbar" id="progBar"></div></div>
+        <span class="progtxt" id="progTxt"></span>
+      </div>
+    </section>
+    <ol class="sr" id="srLog" aria-live="polite" aria-label="What is said"></ol>
+  </main>
+
+  <!-- Work sheet (larger activities) -->
+  <div class="sheet" id="sheet" hidden role="region" tabindex="-1" aria-labelledby="sheetH"></div>
+
+  <!-- Drawers and dialogs -->
+  <div class="scrim" id="scrim" hidden></div>
+  <aside class="drawer" id="drawerToolkit" role="dialog" aria-modal="true" aria-labelledby="tkH" hidden></aside>
+  <aside class="drawer" id="drawerTranscript" role="dialog" aria-modal="true" aria-labelledby="trH" hidden></aside>
+  <aside class="drawer left" id="drawerMenu" role="dialog" aria-modal="true" aria-labelledby="mnH" hidden></aside>
+
+  <!-- Start and end screens -->
+  <section class="screen" id="startScreen" aria-labelledby="startH"></section>
+  <section class="screen debrief" id="debrief" hidden aria-labelledby="dbH"></section>
+
+  <div class="sr" id="live" aria-live="polite" aria-atomic="true"></div>
+  <div class="qa" id="qa" hidden></div>
+</div>
+
+<script src="src/lines.js?v=20261220"></script>
+<script src="src/clips.js?v=20261220"></script>
+<script src="src/lips.js?v=20261220"></script>
+<script src="src/shots.js?v=20261220"></script>
+<script src="src/sort.js?v=20261220"></script>
+<script src="src/tour.js?v=20261220"></script>
+<script src="src/engine.js?v=20261220"></script>
+</body>
+</html>
