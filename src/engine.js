@@ -29,6 +29,20 @@
     return el;
   }
   function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+  /* Things leave the way they came: animate out, then hide. Showing it again meanwhile cancels the hide. */
+  function hideOut(el, ms) {
+    if (!el || el.hidden) return;
+    if (document.body.classList.contains('rm') || FAST) { el.hidden = true; el.classList.remove('leaving'); return; }
+    var id = el._out = (el._out || 0) + 1;
+    el.classList.add('leaving');
+    setTimeout(function () { if (el._out === id) { el.hidden = true; el.classList.remove('leaving'); } }, ms || 260);
+  }
+  function showIn(el) {
+    if (!el) return;
+    el._out = (el._out || 0) + 1;
+    if (el.classList.contains('leaving')) { el.classList.remove('leaving'); el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; }
+    el.hidden = false;
+  }
   function announce(t) { var l = $('live'); l.textContent = ''; setTimeout(function () { l.textContent = t; }, 40); }
   function words(t) { return (t || '').split(/\s+/).filter(Boolean).length; }
   function readMs(t) { return Math.max(2200, words(t) / 2.7 * 1000 + 1200); }
@@ -224,40 +238,111 @@
     if (!line) return;
     if (VO[line.id] != null) preload('audio', 'assets/vo/' + line.id + '.mp3');
     if (SET.video && LIPS[line.id]) preload('video', 'assets/lip/' + line.id + '.mp4');
-    if (line.scene) preload('img', imgFile(line.scene));
+    if (line.scene) { preload('img', imgFile(line.scene)); preloadPool(line.scene); }
+    if (SH.line[line.id]) preloadPool(SH.line[line.id]);
+    if (SH.home[line.who]) preloadPool(SH.home[line.who]);
   }
+  function preloadPool(sc) { (SH.pools[sc] || []).forEach(function (f) { preload('img', imgFile(f)); }); }
   function preloadNode(n) {
     if (!n) return;
-    if (n.scene) preload('img', imgFile(n.scene));
+    if (n.scene) { preload('img', imgFile(n.scene)); preloadPool(n.scene); }
+    if (n.video && SH.filmAfter[n.video]) SH.filmAfter[n.video].forEach(function (f) { preload('img', imgFile(f)); });
     if (n.video) { preload('img', imgFile(FILM_STILL[n.video] || n.still)); preload('img', imgFile(FILM_END[n.video] || n.still)); if (SET.video) preload('video', 'assets/video/' + n.video + '.mp4'); }
     if (n.lines && n.lines[0] && n.lines[0].id) preloadLine(n.lines[0]);
   }
 
   function imgFile(sc) { return 'assets/img/' + (SCENE_IMG[sc] || sc) + '.jpg'; }
-  var sceneSeq = 0;
-  /* Cross-dissolve to a scene. The new picture only fades in once it has loaded, so there is no dip to black. */
-  function showScene(sc) {
+
+  /* ---------- Camera: every still gets its own slow move, toward the point that matters in it ---------- */
+  var SH = window.SHOTS || { files: {}, pools: {}, home: {}, phoneYou: {}, line: {}, filmAfter: {}, hold: {}, lipBase: {}, noLip: {} };
+  function shotOf(name) {
+    var f = SH.files[name] || SH.files[SCENE_IMG[name]];
+    return f ? { k: f[0], faces: f[1] ? f[1].split(' ') : [], fx: f[2], fy: f[3] } : { k: 'base', faces: [], fx: .5, fy: .42 };
+  }
+  function hashOf(s) { var x = 2166136261; for (var i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619); } return x >>> 0; }
+  function rng(seed) { var x = (seed >>> 0) || 1; return function () { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; }; }
+  /* Two key positions for a move: scale, and a shift in % that never shows the picture's edge. */
+  function camMoves(s, kind, r) {
+    var dx = s.fx - .5, dy = s.fy - .45, side = r() < .5 ? -1 : 1;
+    switch (kind) {
+      case 'idle': return [{ s: 1, x: 0, y: 0 }, { s: 1.06, x: -dx * 4, y: -dy * 3 }];
+      case 'wide': return [{ s: 1.1, x: side * 2.6, y: 0 }, { s: 1.1, x: -side * 2.6, y: -.6 }];
+      case 'ots': case 'prof': return [{ s: 1.05, x: side * 1.8, y: 0 }, { s: 1.11, x: -dx * 5 - side * .6, y: -dy * 4 }];
+      case 'ins': return r() < .7 ? [{ s: 1.05, x: 0, y: 1.2 }, { s: 1.16, x: -dx * 6, y: -dy * 5 }] : [{ s: 1.14, x: -side * 2.2, y: 0 }, { s: 1.14, x: side * 2.2, y: 0 }];
+      case 'high': return [{ s: 1.14, x: 0, y: 1.6 }, { s: 1.05, x: 0, y: -.4 }];
+      case 'low': return [{ s: 1.04, x: 0, y: -1 }, { s: 1.11, x: -dx * 4, y: 1 }];
+      case 'hold': return [{ s: 1.02, x: 0, y: 0 }, { s: 1.09, x: -dx * 4, y: -dy * 3 }];
+      default: return r() < .72 ? [{ s: 1.03, x: 0, y: 0 }, { s: 1.1, x: -dx * 5, y: -dy * 4 }] : [{ s: 1.11, x: -dx * 5, y: -dy * 4 }, { s: 1.03, x: 0, y: 0 }];
+    }
+  }
+  function camTf(m, s) {
+    var mx = (m.s - 1) * 100, edge = 3;   /* .kb overhangs the frame by 3.5% on each side */
+    var x = Math.max(-(mx * (1 - s.fx) + edge), Math.min(mx * s.fx + edge, m.x));
+    var y = Math.max(-(mx * (1 - s.fy) + edge), Math.min(mx * s.fy + edge, m.y));
+    return 'translate(' + x.toFixed(2) + '%, ' + y.toFixed(2) + '%) scale(' + m.s.toFixed(3) + ')';
+  }
+  function camStop(el) { if (el._cam) { try { el._cam.cancel(); } catch (e) { } el._cam = null; } el.style.transform = ''; }
+  function camRun(el, name, kind, ms, seed) {
+    camStop(el);
+    if (SET.rm || FAST || !el.animate || kind === 'none') return;
+    var s = shotOf(name), mv = camMoves(s, kind, rng(seed || hashOf(name)));
+    el.style.transformOrigin = (s.fx * 100).toFixed(1) + '% ' + (s.fy * 100).toFixed(1) + '%';
+    var a = el.animate([{ transform: camTf(mv[0], s) }, { transform: camTf(mv[1], s) }],
+      { duration: Math.max(1500, ms), easing: kind === 'idle' ? 'cubic-bezier(.25,.1,.25,1)' : 'linear', fill: 'forwards' });
+    el._cam = a; el._camKind = kind;
+    if (paused) a.pause();
+  }
+  function camNow(el) { var t = getComputedStyle(el).transform; return t && t !== 'none' ? t : ''; }
+  /* Freeze a still where it is (under a talking clip, so the two line up). */
+  function camFreeze(el) { var t = camNow(el); if (el._cam) { try { el._cam.cancel(); } catch (e) { } el._cam = null; } el.style.transform = t; return t; }
+  /* Carry on from wherever the still is, slowing to a stop: a shot that outlives its line never halts, and a still never jumps. */
+  function camDrift(el, ms) {
+    if (!el || SET.rm || FAST || !el.animate) return;
+    var cur = camNow(el);
+    if (el._cam) { try { el._cam.cancel(); } catch (e) { } }
+    var a = el.animate([{ transform: cur || 'none' }, { transform: (cur || '') + ' scale(1.035)' }], { duration: ms || 24000, easing: 'cubic-bezier(.15,.5,.35,1)', fill: 'forwards' });
+    el._cam = a; el._camKind = 'idle';
+    if (paused) a.pause();
+  }
+  function camSettle(el) { if (el && el._cam && el._camKind !== 'idle') camDrift(el, 12000); }
+  function camPause(p) { [stillA, stillB].forEach(function (el) { if (el && el._cam) { if (p) el._cam.pause(); else el._cam.play(); } }); }
+  function visibleStill() { return showA ? stillA : stillB; }
+
+  var sceneSeq = 0, shotNow = '', shotShown = '';
+  /* Change the picture. A scene change dissolves; a cut within a scene is quick. The new picture only shows once it has decoded.
+     opt: { cut: true for a cut, kind: the camera move ('idle' if left out, 'none' for no move), ms: how long the move runs } */
+  function showScene(sc, opt) {
     if (!sc) return;
+    opt = opt || {};
     var file = imgFile(sc);
     var on = showA ? stillA : stillB, off = showA ? stillB : stillA;
     var tail = vidMode === 'tail' ? vid : null;
     if (on.getAttribute('src') !== file) {
       var seq = ++sceneSeq;
+      shotNow = sc;
       var swap = function () {
         if (seq !== sceneSeq) return;
         off.onload = off.onerror = null;
+        shotShown = sc;
+        off.classList.toggle('cut', !!opt.cut); on.classList.toggle('cut', !!opt.cut);
+        camRun(off, sc, opt.kind || 'idle', opt.ms || 45000, opt.seed);
         if (tail && tail.classList.contains('show')) {
           /* A film shot is still covering the stills. Change them underneath it, then dissolve the shot away. */
           snapStill(off, true); snapStill(on, false);
           releaseTail(tail);
         } else { off.classList.add('show'); on.classList.remove('show'); }
+        var gone = on;
+        setTimeout(function () { if (!gone.classList.contains('show')) camStop(gone); }, 900);
       };
       off.setAttribute('src', file);
       showA = !showA;
-      if (off.complete && off.naturalWidth) swap(); else { off.onload = swap; off.onerror = swap; }
-    } else if (tail) releaseTail(tail);
+      if (off.decode) off.decode().then(swap, swap);
+      else if (off.complete && off.naturalWidth) swap(); else { off.onload = swap; off.onerror = swap; }
+    } else {
+      if (tail) releaseTail(tail);
+    }
     if (SCENE_ALT[sc]) $('media').setAttribute('aria-label', SCENE_ALT[sc]);
-    if (!/^film_/.test(sc)) setAmb(AMB[sc] || '');
+    if (!/^(film_|shots\/)/.test(sc)) setAmb(AMB[sc] || '');
   }
   function snapStill(el, show) { el.style.transition = 'none'; el.classList.toggle('show', show); void el.offsetWidth; el.style.transition = ''; }
   /* A film shot that nothing needs any more keeps playing until the next picture is ready, so there is no cut back to its first frame. */
@@ -297,6 +382,7 @@
     if (!SET.cc || FAST) return;
     var cap = $('cap');
     $('capWho').textContent = ''; $('capTxt').textContent = text;
+    capSeq++;
     cap.className = 'cap cue show';
     clearTimeout(cueTimer);
     cueTimer = setTimeout(function () { if (cap.classList.contains('cue')) cap.classList.remove('show'); }, 1500);
@@ -316,13 +402,22 @@
     vid = vids[old === vids[0] ? 1 : 0];
     var v = vid, shown = false;
     vidMode = mode;
-    v._g = (v._g || 0) + 1;
+    v._g = (v._g || 0) + 1; v._synced = 0;
     v.onended = null; v.loop = false; v.muted = true; v.playbackRate = 1;
+    v.classList.remove('cut');
+    v.style.transform = ''; v.style.transformOrigin = '';
     v.src = src;
     function show() {
       if (shown || vid !== v || vidMode !== mode) return;
       shown = true;
-      if (mode === 'lip' && VOA.currentTime > 0.15 && VOA.currentTime < (v.duration || 99)) { try { v.currentTime = VOA.currentTime; } catch (e) { } }
+      if (mode === 'lip') {
+        if (VOA.currentTime > 0.15 && VOA.currentTime < (v.duration || 99)) { try { v.currentTime = VOA.currentTime; } catch (e) { } }
+        /* The talking clip was made from the scene's still. Hold the still where the camera has it and put the clip
+           in exactly the same framing, so the two line up while one dissolves into the other. */
+        var st = visibleStill();
+        v.style.transformOrigin = st.style.transformOrigin;
+        v.style.transform = camFreeze(st);
+      }
       v.classList.add('show');
       old.classList.remove('show'); old.onended = null;
       var g = old._g;
@@ -332,21 +427,23 @@
     if (!paused) v.play().catch(function () {});
     return v;
   }
-  function startLip(id) { useVid('assets/lip/' + id + '.mp4', 'lip'); }
-  /* When a spoken line ends, dissolve back to the still so nobody is left frozen mid-word. */
-  function endLip() {
+  function startLip(id, cut) { var v = useVid('assets/lip/' + id + '.mp4', 'lip'); if (cut) v.classList.add('cut'); }
+  /* When the talking part of a line ends: a quick cut to the next shot, or a dissolve back to the still so nobody is left frozen mid-word. */
+  function endLip(cut) {
     if (vidMode !== 'lip') return;
     var v = vid;
     vidMode = null;
+    v.classList.toggle('cut', !!cut);
     v.classList.remove('show');
+    if (!cut) { var st = visibleStill(); setTimeout(function () { if (vidMode !== 'lip' && visibleStill() === st) camDrift(st); }, 600); }
     setTimeout(function () { if (!v.classList.contains('show')) { try { v.pause(); } catch (e) { } } }, 650);
   }
-  /* Keep the mouth with the voice by easing the speed. Only jump if it is badly out. */
+  /* Keep the mouth with the voice. The clips now have a keyframe every second, so a correction is a clean jump,
+     and it only happens when the two are clearly apart. No speed nudging: that is what made the faces stutter. */
   VOA.addEventListener('timeupdate', function () {
-    if (vidMode !== 'lip' || !vid || vid.paused || !vid.duration) return;
+    if (vidMode !== 'lip' || !vid || vid.paused || !vid.duration || vid._synced > 1) return;
     var d = vid.currentTime - VOA.currentTime;
-    if (Math.abs(d) > 0.45 && VOA.currentTime < vid.duration - 0.3) { vid.currentTime = VOA.currentTime; vid.playbackRate = 1; }
-    else vid.playbackRate = d > 0.07 ? 0.93 : d < -0.07 ? 1.07 : 1;
+    if (Math.abs(d) > 0.3 && VOA.currentTime < vid.duration - 0.4) { vid._synced++; try { vid.currentTime = VOA.currentTime; } catch (e) { } }
   });
   /* A film shot never freezes: it dissolves onto its own last frame, and the slow drift carries on. */
   function settleFilm(v, endScene) {
@@ -390,45 +487,183 @@
         if (token !== run) { clearInterval(iv); finished = true; rej(ABORT); return; }
         if (paused) return;
         if (skipReq || (cut && VOA.currentTime >= 9.55)) { VOA.pause(); fin(); return; }
-        if (restartReq) { restartReq = false; VOA.currentTime = 0; if (vidMode === 'lip') vid.currentTime = 0; }
+        if (restartReq) { restartReq = false; VOA.currentTime = 0; if (vidMode === 'lip') { vid._synced = 0; vid.currentTime = 0; } }
       }, 80);
     });
   }
 
   function whoName(line) { var c = C.CAST[line.who]; return c ? c.name : line.who; }
   function showCap(line) {
-    clearTimeout(cueTimer);
+    clearTimeout(cueTimer); capSeq++;
     $('capWho').textContent = line.who === 'narr' ? '' : whoName(line);
     $('capTxt').textContent = line.text;
     $('cap').className = 'cap' + (line.who === 'you' ? ' you' : line.who === 'narr' ? ' narr' : '') + (SET.cc ? ' show' : '');
   }
-  function hideCap() { $('cap').classList.remove('show'); }
+  var capSeq = 0;
+  function hideCap() {
+    var c = $('cap');
+    capSeq++;
+    if (!c.classList.contains('show')) return;
+    if (SET.rm || FAST) { c.classList.remove('show'); return; }
+    var id = capSeq;
+    c.classList.add('cap-out');
+    setTimeout(function () { if (id === capSeq) c.classList.remove('show', 'cap-out'); }, 190);
+  }
 
   /* Play one line: scene, talking clip or still, caption, voice. */
+  /* ---------- Coverage: a spoken line opens on its talking clip for a sentence or two, then cuts between
+     stills of the same moment from other angles, each with its own slow camera move. ---------- */
+  var lipMem = { node: '', who: {}, at: -1e9 }, recentShots = [];
+  function poolFor(line, node, sc) {
+    var name = SH.line[line.id];
+    if (!name) {
+      var here = SH.pools[sc] || [sc];
+      var faceHere = here.some(function (f) { return shotOf(f).faces.indexOf(line.who) >= 0; });
+      if (line.who === 'you' && node && node.phone && SH.phoneYou[sc]) name = SH.phoneYou[sc];
+      else if (SH.home[line.who] && !faceHere) name = SH.home[line.who];
+      else name = sc;
+    }
+    return { name: name, list: SH.pools[name] || [name] };
+  }
+  /* When to leave the talking clip: at the end of the first sentence that is at least 2.3 seconds in.
+     If what would be left is short, the clip plays the whole line. */
+  function openMs(text, span) {
+    var re = /[.!?…]["”']?\s+/g, m, len = text.length || 1;
+    while ((m = re.exec(text))) {
+      var t = span * (m.index + 1) / len;
+      if (t >= 2300) return span - t < 2400 ? span : Math.min(t + 180, 6200);
+    }
+    return span < 7000 ? span : 5200;
+  }
+  /* Pick shots for a line. The speaker's face first, then cutaways: the listener, hands, the room. Never the same
+     framing twice in a row, and not one of the last few shots if there is a choice. */
+  function pickShots(line, pool, n, r, avoid) {
+    var who = line.who, out = [], recent = avoid.slice(-Math.min(3, pool.list.length - 1));
+    var speaks = pool.list.some(function (f) { return shotOf(f).faces.indexOf(who) >= 0; });
+    function weight(f, first) {
+      var s = shotOf(f), face = s.faces.indexOf(who) >= 0;
+      var other = s.faces.some(function (x) { return x !== who && x !== 'you'; });
+      if (who === 'narr') return s.k === 'wide' || s.k === 'ins' ? 3 : 1.2;
+      if (who === 'you') return s.k === 'ots' || s.faces.indexOf('you') >= 0 ? 3 : other ? 2 : s.k === 'ins' ? 1.6 : 1;
+      if (!speaks) return other ? 3 : s.k === 'ins' ? 2 : 1;        /* a voice on the phone: watch the one listening */
+      if (face) return s.k === 'base' ? 1.2 : 3;
+      if (first) return 0.15;                                        /* open on the speaker */
+      return s.k === 'ins' ? 1.6 : s.k === 'wide' ? 1.3 : other ? 1.2 : 1;
+    }
+    for (var i = 0; i < n; i++) {
+      var prev = out.length ? out[out.length - 1] : avoid[avoid.length - 1];
+      var prevK = prev ? shotOf(prev).k : '';
+      var c = pool.list.filter(function (f) { return f !== prev && recent.indexOf(f) < 0 && shotOf(f).k !== prevK; });
+      if (!c.length) c = pool.list.filter(function (f) { return f !== prev; });
+      if (!c.length) c = pool.list.slice();
+      var tot = 0, ws = c.map(function (f) { var x = weight(f, i === 0); tot += x; return x; });
+      var t = r() * tot, k = 0;
+      while (k < c.length - 1 && t > ws[k]) { t -= ws[k]; k++; }
+      out.push(c[k]); recent.push(c[k]);
+      if (recent.length > Math.min(3, pool.list.length - 1)) recent.shift();
+    }
+    return out;
+  }
+  function planLine(line, node, sc, span) {
+    var pool = poolFor(line, node, sc), nid = node ? node.id : '';
+    var r = rng(hashOf(line.id + ':' + nid));
+    if (lipMem.node !== nid) lipMem = { node: nid, who: {}, at: -1e9 };
+    var base = SH.lipBase[line.id] || pool.list[0];
+    var hold = SH.hold[line.id];
+    var hasLip = SET.video && !FAST && LIPS[line.id] && !SH.noLip[line.id];
+    var now = performance.now();
+    var useLip = !!hasLip && (!!hold || !lipMem.who[line.who] || now - lipMem.at > 14000 || span < 4200);
+    var open = useLip ? (hold ? span : openMs(line.text, span)) : 0;
+    if (open && SH.lipMax && SH.lipMax[line.id]) open = Math.min(open, SH.lipMax[line.id]);
+    if (useLip) { lipMem.who[line.who] = 1; lipMem.at = now + open; }
+    var shots = [], rest = span - open;
+    if (rest > 300) {
+      if (hold) shots.push({ name: hold, at: open, ms: rest, kind: 'hold' });
+      else {
+        var cur = shotOf(shotNow), here = pool.list.indexOf(shotNow) >= 0;
+        var n = Math.max(1, Math.round(rest / 3400));
+        /* A short line from someone already on screen: stay on the shot. */
+        if (!useLip && span < 2800 && here && (cur.faces.indexOf(line.who) >= 0 || ((line.who === 'you' || line.who === 'narr') && cur.k !== 'base'))) n = 0;
+        var avoid = recentShots.slice(); if (useLip) avoid.push(base);
+        var names = pickShots(line, pool, n, r, avoid), each = rest / Math.max(1, n);
+        names.forEach(function (nm, i) {
+          var k = shotOf(nm).k;
+          shots.push({ name: nm, at: open + i * each, ms: each, kind: k === 'base' ? 'cu' : k === 'react' ? 'react' : k });
+        });
+      }
+    }
+    return { lip: useLip, base: base, shots: shots, pool: pool, seed: hashOf(line.id) };
+  }
+  /* Run a line's shots against the voice's clock (or the reading clock if there is no sound). */
+  function runShots(plan, line, voiced, totalMs, token) {
+    var i = 0, t0 = performance.now(), pausedFor = 0, pStart = 0, lastT = 0;
+    function clock() {
+      if (voiced && VOA.src && !isNaN(VOA.duration)) return VOA.currentTime * 1000;
+      var now = performance.now();
+      if (paused) { if (!pStart) pStart = now; return -1; }
+      if (pStart) { pausedFor += now - pStart; pStart = 0; }
+      return now - t0 - pausedFor;
+    }
+    function fire(s, k) {
+      var cutting = plan.pool.list.indexOf(shotShown) >= 0 || vidMode === 'lip' || k > 0;
+      if (vidMode === 'lip') endLip(true);
+      showScene(s.name, { cut: cutting, kind: s.kind, ms: s.ms + 2200, seed: plan.seed + k });
+      recentShots.push(s.name); if (recentShots.length > 4) recentShots.shift();
+    }
+    var iv = setInterval(function () {
+      if (token !== run) { clearInterval(iv); return; }
+      var t = clock(); if (t < 0) return;
+      if (t + 600 < lastT && plan.lip) {   /* the line was replayed from the start */
+        i = 0; showScene(plan.base, { cut: true }); startLip(line.id, true);
+      }
+      lastT = t;
+      while (i < plan.shots.length && t >= plan.shots[i].at - 40) { fire(plan.shots[i], i); i++; }
+    }, 40);
+    return function () { clearInterval(iv); };
+  }
+
+  /* Play one line: the picture (talking clip, then shots), the caption and the voice. */
   function playLine(line, node, token, opts) {
     opts = opts || {};
     skipReq = false; restartReq = false; inLine = true; lastLine = { line: line, node: node };
     var sc = line.scene || (node && node.scene);
-    if (sc && !(vidMode === 'film' && !line.scene)) showScene(sc);
-    var lip = SET.video && !FAST && LIPS[line.id];
-    if (lip) startLip(line.id);
-    else if (vidMode === 'lip') endLip();
-    if (node && node.phone && line.who === 'marisol') callBadge('On the line: Marisol');
-    showCap(line);
-    if (!opts.noLog) logLine(line);
+    var filmOn = vidMode === 'film' && !line.scene;
     var dur = VO[line.id] || 0;
     var p, voiced = SET.sound && !FAST && VO[line.id] != null;
     var totalMs = FAST ? 200 : Math.max(dur * 1000, readMs(line.text));
     if (!FAST && line.id === 'w04' && dur === 11.47) totalMs = 9650;
+    var span = voiced ? (line.id === 'w04' && dur === 11.47 ? 9650 : dur * 1000) : totalMs;
+    var plan = sc && !filmOn && !line.broll && !FAST ? planLine(line, node, sc, span) : null;
+    var lip = false;
+    if (plan) {
+      if (plan.lip) {
+        var cutIn = plan.pool.list.indexOf(shotShown) >= 0 && shotShown !== plan.base;
+        showScene(plan.base, { cut: cutIn });
+        startLip(line.id, cutIn);
+        lip = true;
+      } else if (vidMode === 'lip') endLip(true);
+      if (!plan.lip && !plan.shots.length && plan.pool.list.indexOf(shotNow) < 0) showScene(plan.pool.list[0]);
+    } else {
+      if (sc && !filmOn) showScene(sc);
+      lip = SET.video && !FAST && LIPS[line.id];
+      if (lip) startLip(line.id);
+      else if (vidMode === 'lip') endLip();
+    }
+    if (node && node.phone && line.who === 'marisol') callBadge('On the line: Marisol');
+    showCap(line);
+    if (!opts.noLog) logLine(line);
     if (voiced) p = playAudio('assets/vo/' + line.id + '.mp3', token, dur);
     else p = sleep(totalMs, token, true);
     var stopB = line.broll ? runBroll(line.broll, voiced, totalMs, token) : null;
+    var stopS = plan && plan.shots.length ? runShots(plan, line, voiced, totalMs, token) : null;
+    function halt() { if (stopB) stopB(); if (stopS) stopS(); }
     return p.then(function () {
-      if (stopB) stopB();
+      halt();
       if (lip) endLip();
+      camSettle(visibleStill());
       inLine = false; hideCap(); return sleep(FAST ? 30 : 320, token);
     },
-      function (e) { if (token === run) { if (stopB) stopB(); inLine = false; } throw e; });
+      function (e) { if (token === run) { halt(); inLine = false; } throw e; });
   }
   /* B-roll: while a presenter line plays, cut away to scenes or film at set points (fraction of the line). */
   function runBroll(list, voiced, totalMs, token) {
@@ -447,8 +682,9 @@
         v.onended = function () { settleFilm(v, FILM_END[b.film]); };
       } else {
         dropFilm();
-        if (vidMode === 'lip') endLip();
-        showScene(b.scene);
+        if (vidMode === 'lip') endLip(true);
+        var k = shotOf(b.scene).k;
+        showScene(b.scene, { cut: true, kind: k === 'base' ? 'cu' : k, ms: 7000 });
       }
       setAmb('');
     }
@@ -535,7 +771,7 @@
     try { VOA.pause(); } catch (e) { }
     if (vidMode === 'film' || vidMode === 'broll') dropFilm(); else if (vidMode !== 'tail') hideVid();
     hideCap();
-    $('conseq').hidden = true; $('chapCard').hidden = true;
+    hideOut($('conseq'), 320); hideOut($('chapCard'), 520);
     closeSheet();
     callBadge(null);
     $('tagAI').hidden = true;
@@ -641,7 +877,7 @@
       h('h2', { text: n.title }), h('p', { class: 'when', text: n.sub }),
       ep ? h('p', { class: 'blurb', text: ep.blurb }) : null,
       ep ? h('p', { class: 'meta', text: 'About ' + ep.mins + ' minutes. ' + helpText }) : null]));
-    cc.hidden = false;
+    showIn(cc);
     logNote((ep ? 'Episode ' + ep.n + ': ' : '') + n.title + ' · ' + n.sub, 'ch');
     var said = eyebrow + '. ' + n.title + '. ' + n.sub + (ep ? ' ' + ep.blurb : '');
     announce(said);
@@ -672,10 +908,25 @@
     if (n.sfx) sfx(n.sfx, 0.5);
     var fp = playFilm(n, token);
     if (!n.filmFirst) fp.catch(swallow);
+    var after = SH.filmAfter[n.video];
+    if (after && !n.filmFirst && SET.video && !FAST) fp.then(function () { afterFilm(after, n, token); }, function () { });
     var p = n.filmFirst ? fp : Promise.resolve();
     p.then(function () { return playLines(n.lines, n, token); })
       .then(function () { return sleep(FAST ? 30 : 600, token); })
       .then(function () { next(); }, swallow);
+  }
+
+  /* When the narration runs on past the end of a film shot, cut to stills of the same place. */
+  function afterFilm(list, n, token) {
+    var i = 0;
+    function step() {
+      if (token !== run || FLOW[S.idx] !== n || i >= list.length) return;
+      var k = shotOf(list[i]).k;
+      showScene(list[i], { kind: k === 'base' ? 'idle' : k, ms: 7000 });
+      i++;
+      sleep(5200, token).then(step, function () { });
+    }
+    sleep(1500, token).then(step, function () { });
   }
 
   /* ---------- Node: recap. The breather at the end of an episode. ---------- */
@@ -687,7 +938,7 @@
     userPaused = false; syncPlayback();
     save();
     buildStart();
-    $('startScreen').hidden = false;
+    showIn($('startScreen'));
     document.body.classList.remove('playing');
     $('startScreen').scrollTop = 0;
     focusEl($('startH'));
@@ -705,7 +956,10 @@
     if (res.length) p.appendChild(h('p', { class: 'recap-score' }, [h('b', { text: 'Your first choices: ' }), resultDots(res), h('span', { text: ' ' + resultWords(res) })]));
     p.appendChild(h('p', { class: 'keep' }, [h('b', { text: 'Keep this: ' }), n.keep]));
     if (n.nextNote) p.appendChild(h('p', { class: 'ctx', text: n.nextNote }));
-    var go = h('button', { class: 'btn', type: 'button', text: nx ? 'Next: Episode ' + nx.n + ', ' + nx.title : 'Continue', on: { click: next } });
+    var go = h('button', { class: 'btn', type: 'button', text: nx ? 'Next: Episode ' + nx.n + ', ' + nx.title : 'Continue', on: { click: function () {
+      go.disabled = true; var t = run;
+      trayAway($('panel'), function () { if (t === run) next(); });
+    } } });
     var row = h('div', { class: 'row' }, [go]);
     if (!S.replay && !reviewReturn) {
       row.appendChild(h('button', { class: 'btn quiet', type: 'button', text: 'Take a break', on: { click: function () {
@@ -866,12 +1120,14 @@
   }
   function pick(n, o, token) {
     var tray = $('panel');
-    if (tray.classList.contains('answered')) return;
+    if (tray.classList.contains('answered') || tray.classList.contains('leaving')) return;
     stopReplay();
     S.pending = o.k;
     record(n.id, o.g, null, o.k, n.caps, n.ask);
     save();
-    tray.classList.add('answered');      /* the tray steps aside while the moment plays out on the picture */
+    var chosen = tray.querySelector('.opt[data-k="' + o.k + '"]');
+    if (chosen) chosen.classList.add('chosen');
+    trayAway(tray);                      /* the tray steps aside while the moment plays out on the picture */
     S.log.push({ w: 'You chose', t: o.text, k: 'pick' });
     $('srLog').appendChild(h('li', { text: 'You chose: ' + o.text }));
     var t = run;
@@ -883,6 +1139,15 @@
         else afterGo(n, o, t);
       }).catch(swallow);
   }
+  function trayAway(tray, then) {
+    if (SET.rm || FAST) { tray.classList.add('answered'); if (then) then(); return; }
+    tray.classList.add('leaving');
+    setTimeout(function () {
+      if (!tray.classList.contains('leaving')) return;   /* the tray was rebuilt meanwhile */
+      tray.classList.remove('leaving'); tray.classList.add('answered');
+      if (then) then();
+    }, 340);
+  }
   function resultTray(n, o) {
     var p = panel('result');
     p.appendChild(h('p', { class: 'yousaid' }, [h('b', { text: 'You chose' }), h('span', { text: o.text })]));
@@ -892,7 +1157,7 @@
     if (!restored) sfx('soft_no', 0.5);
     var cq = $('conseq');
     $('conseqH').textContent = o.what;
-    cq.hidden = false;
+    showIn(cq);
     if (!restored) logNote('What happened next: ' + o.what, 'cons');
     S.pending = null; S.feedback = { id: n.id, k: o.k }; save();
     panel();
@@ -908,7 +1173,7 @@
     var box = fbBox(o.g, o.fb, true);
     var again = h('button', { class: 'btn', type: 'button', text: 'Try that moment again', on: { click: function () {
       sfx('rewind', 0.45);
-      cq.hidden = true;
+      hideOut(cq, 320);
       S.feedback = null;
       stopReplay();
       (S.crossed[n.id] = S.crossed[n.id] || []).push(o.k);
@@ -947,12 +1212,16 @@
       go.disabled = true;
       stopReplay();
       var t = run;
+      trayAway($('panel'), function () { if (t === run) carryOn(); });
+    } } });
+    function carryOn() {
+      var t = run;
       var after = Array.isArray(n.after) ? n.after.filter(function (l) { return !l.when || test(l.when); }) : [];
       if (after.length) {
         panel();
         playLines(after, n, t).then(function () { return sleep(FAST ? 30 : 400, t); }).then(function () { next(); }, swallow);
       } else next();
-    } } });
+    }
     p.appendChild(box);
     p.appendChild(h('div', { class: 'row' }, [go, cardButton(n)]));
     save();
@@ -969,7 +1238,7 @@
     var hd = h('h2', { id: 'sheetH', text: n.title });
     inner.appendChild(hd);
     if (n.intro) inner.appendChild(h('p', { class: 'intro', text: n.intro }));
-    sh.hidden = false; sheetOpen = true;
+    showIn(sh); sheetOpen = true;
     $('main').inert = true;
     $('app').classList.add('has-sheet');
     document.querySelector('.skip').href = '#sheet';
@@ -978,7 +1247,7 @@
     return inner;
   }
   function closeSheet() {
-    $('sheet').hidden = true; sheetOpen = false;
+    hideOut($('sheet'), 240); sheetOpen = false;
     $('main').inert = false;
     $('app').classList.remove('has-sheet');
     document.querySelector('.skip').href = '#panel';
@@ -1744,7 +2013,7 @@
     if (id === 'drawerToolkit') buildToolkit(d);
     if (id === 'drawerTranscript') buildTranscript(d);
     if (id === 'drawerMenu') buildMenu(d);
-    d.hidden = false; $('scrim').hidden = false; openId = id;
+    showIn(d); showIn($('scrim')); openId = id;
     syncPlayback();
     background = Array.prototype.filter.call($('app').children, function (el) {
       return el !== d && el !== $('scrim') && !el.inert;
@@ -1756,7 +2025,7 @@
   }
   function closeDrawer() {
     if (!openId) return;
-    $(openId).hidden = true; $('scrim').hidden = true; openId = null;
+    hideOut($(openId), 240); hideOut($('scrim'), 240); openId = null;
     background.forEach(function (el) { el.inert = false; });
     background = [];
     if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
@@ -1857,7 +2126,7 @@
     if (k === 'sound') { var s = $('pSound'); s.setAttribute('aria-pressed', v); s.classList.toggle('on', v); $('pSoundIco').innerHTML = v ? '&#128264;' : '&#128263;';
       if (!v) { VOA.muted = true; AMBA.pause(); sounds.forEach(function (a) { a.pause(); }); sounds = []; }
       else { VOA.muted = false; if (!paused && ambNow) AMBA.play().catch(function () {}); } }
-    if (k === 'rm') { document.body.classList.toggle('rm', v); if (v) { SET.video = false; hideVid(); } }
+    if (k === 'rm') { document.body.classList.toggle('rm', v); if (v) { SET.video = false; hideVid(); camStop(stillA); camStop(stillB); } }
     if (k === 'video' && !v) hideVid();
     if (k === 'keys') keyLabels();
     Array.prototype.forEach.call(document.querySelectorAll('[data-setting]'), function (input) {
@@ -1875,13 +2144,14 @@
     keyLabels();
     document.body.classList.toggle('paused', paused);
     if (paused) {
-      VOA.pause(); vids.forEach(function (v) { v.pause(); }); AMBA.pause();
+      VOA.pause(); vids.forEach(function (v) { v.pause(); }); AMBA.pause(); camPause(true);
       sounds.forEach(function (a) { a.pause(); });
     }
     else {
       // A muted voice still supplies the line's end time.
       if (VOA.onended && !VOA.ended) VOA.play().catch(function () {});
       if (vidMode && vid && !vid.ended && (inLine || vidMode === 'film' || vidMode === 'broll' || vidMode === 'tail')) vid.play().catch(function () {});
+      camPause(false);
       if (SET.sound && ambNow) AMBA.play().catch(function () {});
       if (SET.sound) sounds.forEach(function (a) { a.play().catch(function () {}); });
       else sounds = [];
@@ -1925,7 +2195,7 @@
       if (openId && e.key === 'Tab') { trapTab(e); return; }
       if (e.ctrlKey || e.metaKey || e.altKey || !SET.keys || e.repeat) return;
       if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
-      if (!$('startScreen').hidden) return;
+      if (!$('startScreen').hidden && !$('startScreen').classList.contains('leaving')) return;
       var k = e.key.toLowerCase();
       if (openId) {
         if ({ k: 'drawerToolkit', t: 'drawerTranscript', p: 'drawerMenu' }[k] === openId) closeDrawer();
@@ -2038,7 +2308,7 @@
     S = resume && saved ? saved : fresh();
     if (!S.effects) S.effects = {};
     if (!resume) { try { localStorage.removeItem(KEY); } catch (e) { } }
-    $('startScreen').hidden = true;
+    hideOut($('startScreen'), 460);
     $('main').inert = document.querySelector('.top').inert = document.querySelector('.skip').inert = false;
     document.body.classList.add('playing');
     if (resume) prepareResume();

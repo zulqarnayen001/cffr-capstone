@@ -845,7 +845,7 @@ window.CAP = (function () {
     /* ===================== DEBRIEF ===================== */
     { t: 'chapter', id: 'ch10', n: 10, ep: 0, title: 'How the week went', sub: 'Your debrief', help: 'own', act: 'Debrief' },
     { t: 'talk', id: 'outro', scene: 'host', lines: [
-      { id: 'h05', who: 'host', text: "That was a full week. A door, a kitchen table, a son who walked in at the wrong moment, a phone call from a car, and the quiet things that came back a week later.", tag: 'warm, reflective' },
+      { id: 'h05', who: 'host', text: "That was a full week. A door, a kitchen table, a son who walked in at the wrong moment, a phone call from a car, and the quiet things that came back a week later.", tag: 'warm, reflective', broll: [{ at: 0.14, scene: 'shots/door_ots' }, { at: 0.22, scene: 'shots/k_ots' }, { at: 0.31, scene: 'shots/g_low' }, { at: 0.53, scene: 'shots/m_prof' }, { at: 0.68, scene: 'shots/kn_cu' }] },
       { id: 'h06', who: 'host', text: "On the next screen you'll see your first choices, what they changed, and the eight things a Specialist can do. Where you missed one, the link takes you straight back to that moment.", tag: 'warm, clear' }
     ] },
     { t: 'debrief', id: 'debrief' }

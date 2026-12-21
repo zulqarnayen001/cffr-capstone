@@ -7,10 +7,13 @@
 .stage { display: block; position: absolute; inset: 0; padding: 0; height: auto; background: #0c0f13; }
 .media { position: absolute; inset: 0 0 var(--player-h) 0; width: auto; aspect-ratio: auto; max-height: none; margin: 0; border-radius: 0; background: #0c0f13; }
 /* One slow drift carries the stills and the clips together, so a cross-fade never jumps. It never stops, so nothing freezes. */
-.kb { position: absolute; inset: -3.5%; animation: drift 48s ease-in-out infinite alternate; will-change: transform; }
-@keyframes drift { from { transform: scale(1) translate(0, 0); } to { transform: scale(1.055) translate(-1.1%, -.7%); } }
-.paused .kb { animation-play-state: paused; }
+/* The frame overhangs the stage by 3.5% on each side, so a camera move never shows an edge.
+   Each still carries its own move (set in engine.js); the talking clips sit still in the same framing as their still. */
+.kb { position: absolute; inset: -3.5%; }
+.still { will-change: transform, opacity; backface-visibility: hidden; }
 .still, .vid { transition: opacity .6s ease; }
+/* A cut inside a scene: quick, so it reads as a cut, with just enough overlap to hide a decode */
+.still.cut, .vid.cut { transition-duration: .16s; }
 .shade { position: absolute; inset: 0; pointer-events: none;
   background: linear-gradient(180deg, rgba(8, 10, 14, .34) 0, rgba(8, 10, 14, 0) 16%, rgba(8, 10, 14, 0) 50%, rgba(8, 10, 14, .66) 100%); }
 .shade::after { content: ""; position: absolute; inset: 0; background: rgba(8, 10, 14, .5); opacity: 0; transition: opacity .5s ease; }

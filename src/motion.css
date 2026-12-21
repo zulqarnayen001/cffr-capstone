@@ -1,0 +1,170 @@
+/* motion.css, loaded last (20 Dec 2026). How things arrive and how they leave.
+   Arrivals ease out and settle; exits are quicker and ease in. Everything here switches off under Reduce motion
+   (the .rm rule in styles.css) and under the system's reduced-motion setting (bottom of this file).
+   Exits are started from engine.js: it adds .leaving, waits, then hides. */
+:root {
+  --m-out: cubic-bezier(.22, .8, .24, 1);
+  --m-in: cubic-bezier(.55, 0, .75, .2);
+  --m-spring: cubic-bezier(.3, 1.35, .5, 1);
+}
+@keyframes m-rise { from { opacity: 0; transform: translateY(16px) scale(.985); } }
+@keyframes m-sink { to { opacity: 0; transform: translateY(14px) scale(.985); } }
+@keyframes m-fade-in { from { opacity: 0; } }
+@keyframes m-fade-out { to { opacity: 0; } }
+@keyframes m-pop { from { opacity: 0; transform: translateY(10px) scale(.95); } }
+@keyframes m-r-in { from { opacity: 0; transform: translateX(48px); } }
+@keyframes m-r-out { to { opacity: 0; transform: translateX(56px); } }
+@keyframes m-l-in { from { opacity: 0; transform: translateX(-48px); } }
+@keyframes m-l-out { to { opacity: 0; transform: translateX(-56px); } }
+@keyframes m-cap-in { from { opacity: 0; transform: translateY(10px); filter: blur(3px); } }
+@keyframes m-cap-out { to { opacity: 0; transform: translateY(-4px); } }
+@keyframes m-title { from { opacity: 0; transform: translateY(22px); letter-spacing: .02em; } }
+@keyframes m-line { from { transform: scaleX(0); } }
+@keyframes m-tick { 0% { transform: scale(1); } 40% { transform: scale(1.28); } 100% { transform: scale(1); } }
+@keyframes m-drop { from { opacity: 0; transform: translate(-50%, -14px); } }
+@keyframes m-screen-out { to { opacity: 0; transform: scale(1.015); filter: blur(2px); } }
+@keyframes m-glow { 0% { box-shadow: 0 0 0 0 rgba(95, 179, 168, .55); } 100% { box-shadow: 0 0 0 14px rgba(95, 179, 168, 0); } }
+
+/* ---------- Captions: arrive softly, step aside quickly ---------- */
+.lower .cap.show { animation: m-cap-in .32s var(--m-out) both; }
+.lower .cap.cap-out { animation: m-cap-out .19s var(--m-in) both; }
+
+/* ---------- The tray ---------- */
+.panel > * { animation: m-rise .46s var(--m-out) both; }
+.panel > :nth-child(2) { animation-delay: .07s; }
+.panel > :nth-child(3) { animation-delay: .14s; }
+.panel.leaving { pointer-events: none; }
+.panel.leaving > * { animation: m-sink .3s var(--m-in) both; }
+.panel.leaving > .turn-card, .panel.leaving > .fb { animation-delay: .04s; }
+
+/* The question card: heading first, then each option in turn */
+.turn-card > * { animation: m-rise .42s var(--m-out) both; animation-delay: .08s; }
+.turn-card .opts li { animation: m-rise .42s var(--m-out) both; }
+.turn-card .opts li:nth-child(1) { animation-delay: .16s; }
+.turn-card .opts li:nth-child(2) { animation-delay: .23s; }
+.turn-card .opts li:nth-child(3) { animation-delay: .3s; }
+.turn-card .opts li:nth-child(4) { animation-delay: .37s; }
+.turn-card .opts { animation: none; }
+.yt { animation: m-pop .4s var(--m-spring) .1s both; }
+
+/* Options: lift on hover, press on click, and the one you picked lights up as the card leaves */
+.opt { transition: border-color .18s, transform .18s var(--m-out), box-shadow .18s, background-color .18s; }
+.opt:active:not([disabled]) { transform: translateY(0) scale(.985); transition-duration: .06s; }
+.opt.chosen { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 3px rgba(14, 106, 106, .22); }
+.opt.chosen .k { background: var(--accent); color: #fff; transition: background-color .15s, color .15s; }
+.panel.leaving .opt:not(.chosen) { opacity: .45; transition: opacity .2s; }
+
+/* What you chose, then the verdict */
+.yousaid { animation: m-r-in .4s var(--m-out) both; }
+.panel.result .fb { animation: m-rise .46s var(--m-out) .08s both; }
+.panel.result .row { animation: m-rise .46s var(--m-out) .16s both; }
+.fb .lab { display: inline-block; animation: m-pop .42s var(--m-spring) .22s both; }
+.said { animation: m-l-in .42s var(--m-out) both; }
+
+/* Hints open, they don't just appear */
+.hint:not([hidden]) { animation: m-rise .3s var(--m-out) both; }
+
+/* ---------- Recap card ---------- */
+.panel.recap { animation: m-pop .55s var(--m-out) both; }
+.panel.recap > * { animation: m-rise .5s var(--m-out) both; }
+.panel.recap > :nth-child(1) { animation-delay: .12s; }
+.panel.recap > :nth-child(2) { animation-delay: .18s; }
+.panel.recap > :nth-child(3) { animation-delay: .26s; }
+.panel.recap > :nth-child(4) { animation-delay: .34s; }
+.panel.recap > :nth-child(5) { animation-delay: .42s; }
+.panel.recap > :nth-child(n+6) { animation-delay: .5s; }
+.recap-points li { animation: m-rise .45s var(--m-out) both; }
+.recap-points li:nth-child(1) { animation-delay: .3s; }
+.recap-points li:nth-child(2) { animation-delay: .38s; }
+.recap-points li:nth-child(3) { animation-delay: .46s; }
+.recap-points li:nth-child(n+4) { animation-delay: .54s; }
+.rdots .gdot { animation: m-pop .35s var(--m-spring) both; }
+.rdots .gdot:nth-child(1) { animation-delay: .5s; } .rdots .gdot:nth-child(2) { animation-delay: .56s; }
+.rdots .gdot:nth-child(3) { animation-delay: .62s; } .rdots .gdot:nth-child(4) { animation-delay: .68s; }
+.rdots .gdot:nth-child(5) { animation-delay: .74s; } .rdots .gdot:nth-child(n+6) { animation-delay: .8s; }
+.panel.recap.leaving { animation: m-sink .3s var(--m-in) both; }
+.panel.recap.leaving > * { animation: none; }
+
+/* ---------- Episode and scene cards: the words arrive one after another, then the card dissolves into the scene ---------- */
+.chapcard { animation: m-fade-in .7s ease both; }
+.chapcard > div > * { animation: m-rise .7s var(--m-out) both; }
+.chapcard > div > .n { animation-delay: .1s; }
+.chapcard > div > h2 { animation: m-title .9s var(--m-out) .2s both; }
+.chapcard > div > .when { animation-delay: .38s; }
+.chapcard > div > .blurb { animation-delay: .55s; }
+.chapcard > div > .meta { animation-delay: .7s; }
+.chapcard.leaving { animation: m-fade-out .5s ease both; }
+.chapcard.leaving > div > * { animation: m-sink .4s var(--m-in) both; }
+
+/* ---------- What happened next ---------- */
+.conseq { animation: m-fade-in .5s ease both; }
+.conseq .eyebrow { animation: m-rise .5s var(--m-out) .12s both; }
+.conseq h2 { animation: m-rise .6s var(--m-out) .24s both; }
+.conseq-in { animation: none; }
+.conseq.leaving { animation: m-fade-out .3s var(--m-in) both; }
+
+/* ---------- Things on the picture ---------- */
+.callbadge:not([hidden]) { animation: m-l-in .45s var(--m-out) both; }
+.tag-ai:not([hidden]) { animation: m-fade-in .6s ease .3s both; }
+.notice:not([hidden]) { animation: m-drop .5s var(--m-out) both; }
+
+/* ---------- Work sheets ---------- */
+.sheet { animation: m-rise .45s var(--m-out) both; }
+.sheet.leaving { animation: m-sink .24s var(--m-in) both; pointer-events: none; }
+.sheet-in > * { animation: m-rise .5s var(--m-out) both; }
+.sheet-in > :nth-child(2) { animation-delay: .06s; }
+.sheet-in > :nth-child(3) { animation-delay: .12s; }
+.sheet-in > :nth-child(n+4) { animation-delay: .18s; }
+
+/* ---------- Drawers ---------- */
+.scrim { animation: m-fade-in .28s ease both; }
+.scrim.leaving { animation: m-fade-out .24s ease both; }
+.drawer { animation: m-r-in .36s var(--m-out) both; }
+.drawer.left { animation-name: m-l-in; }
+.drawer.leaving { animation: m-r-out .24s var(--m-in) both; pointer-events: none; }
+.drawer.left.leaving { animation-name: m-l-out; }
+.drawer > :nth-child(n+2) { animation: m-rise .45s var(--m-out) .08s both; }
+
+/* Sort and tour overlays */
+.cs-overlay { animation: m-fade-in .35s ease both; }
+.cs-column > * { animation: m-rise .45s var(--m-out) both; }
+.cs-column > :nth-child(2) { animation-delay: .06s; }
+.cs-column > :nth-child(n+3) { animation-delay: .12s; }
+.ct-overlay { animation: m-fade-in .3s ease both; }
+.ct-card { animation: m-pop .4s var(--m-out) .05s both; }
+
+/* ---------- Start and end screens ---------- */
+.screen:not([hidden]) { animation: m-fade-in .45s ease both; }
+.screen.leaving { animation: m-screen-out .46s var(--m-in) both; pointer-events: none; }
+.hero-in > * { animation: m-rise .7s var(--m-out) both; }
+.hero-in > :nth-child(2) { animation: m-title .9s var(--m-out) .08s both; }
+.hero-in > :nth-child(3) { animation-delay: .2s; }
+.hero-in > :nth-child(4) { animation-delay: .28s; }
+.hero-in > :nth-child(n+5) { animation-delay: .36s; }
+.start-body > * { animation: m-rise .6s var(--m-out) .3s both; }
+.start-body > :nth-child(2) { animation-delay: .4s; }
+.debrief .db-in > * { animation: m-rise .55s var(--m-out) both; }
+.debrief .db-in > :nth-child(2) { animation-delay: .08s; }
+.debrief .db-in > :nth-child(3) { animation-delay: .16s; }
+.debrief .db-in > :nth-child(4) { animation-delay: .24s; }
+.debrief .db-in > :nth-child(n+5) { animation-delay: .32s; }
+
+/* ---------- Header and player ---------- */
+.step { transition: background-color .35s, border-color .35s, color .35s, box-shadow .35s, padding .3s var(--m-out); }
+.step.now b { animation: m-tick .5s var(--m-spring); }
+.step.now .nm { animation: m-fade-in .35s ease both; }
+.clock.bump .time { display: inline-block; animation: m-tick .5s var(--m-out); }
+.meter:not([hidden]) { animation: m-fade-in .4s ease both; }
+.meter.bump { animation: m-tick .5s var(--m-spring), m-glow .8s ease-out; border-radius: 10px; }
+.progbar { transition: width .9s var(--m-out); }
+
+/* ---------- Buttons ---------- */
+.btn, .tbtn, .pbtn, .linkbtn, .hintbtn { transition: transform .16s var(--m-out), filter .16s, background-color .16s, border-color .16s, box-shadow .16s, opacity .16s; }
+.btn:hover:not([disabled]) { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(10, 20, 30, .18); }
+.btn:active:not([disabled]), .tbtn:active, .pbtn:active { transform: translateY(0) scale(.97); transition-duration: .06s; box-shadow: none; }
+.btn.ghostly:hover:not([disabled]) { box-shadow: 0 6px 18px rgba(0, 0, 0, .35); }
+
+/* ---------- Reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; transition-duration: .01ms !important; }
+}
